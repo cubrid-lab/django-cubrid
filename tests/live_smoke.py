@@ -73,17 +73,26 @@ def main():
             try:
                 with connection.cursor() as cursor:
                     cursor.execute(f"GRANT SELECT ON django_pycubrid_existing TO {reader}")
-                read_only_items = ExistingItem.objects.using("reader")
-                assert read_only_items.get(pk=1).name == "existing record"
+                    cursor.execute(
+                        f"CREATE SYNONYM {reader}.django_pycubrid_existing "
+                        "FOR dba.django_pycubrid_existing"
+                    )
                 try:
-                    read_only_items.filter(pk=1).update(name="unexpected change")
-                except DatabaseError:
-                    pass
-                else:
-                    raise AssertionError("The reader could update a table with only SELECT granted.")
-                assert ExistingItem.objects.get(pk=1).name == "existing record"
+                    read_only_items = ExistingItem.objects.using("reader")
+                    assert read_only_items.get(pk=1).name == "existing record"
+                    try:
+                        read_only_items.filter(pk=1).update(name="unexpected change")
+                    except DatabaseError as exc:
+                        if "authorization" not in str(exc).lower():
+                            raise
+                    else:
+                        raise AssertionError("The reader could update a table with only SELECT granted.")
+                    assert ExistingItem.objects.get(pk=1).name == "existing record"
+                finally:
+                    connections["reader"].close()
+                    with connection.cursor() as cursor:
+                        cursor.execute(f"DROP SYNONYM {reader}.django_pycubrid_existing")
             finally:
-                connections["reader"].close()
                 with connection.cursor() as cursor:
                     cursor.execute(f"DROP USER {reader}")
         finally:

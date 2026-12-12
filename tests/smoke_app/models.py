@@ -11,4 +11,4 @@ class ExistingItem(models.Model):
 
     class Meta:
         managed = False
-        db_table = '"dba"."django_pycubrid_existing"'
+        db_table = "django_pycubrid_existing"

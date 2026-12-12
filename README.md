@@ -26,13 +26,21 @@ DATABASES = {
 
 Import `os` in your settings module. Use a disposable database while evaluating migrations.
 For a pre-existing table, map its columns explicitly in a model with `managed = False`
-and use an account with `SELECT` grants. When the database account differs from the
-table owner, qualify the table by quoting both parts separately.
+and use an account with `SELECT` grants. When the reader differs from the table
+owner, a CUBRID synonym gives Django a single table identifier for its generated
+column references. A database administrator can grant access and create the synonym.
+
+```sql
+GRANT SELECT ON dba.existing_items TO app_reader;
+CREATE SYNONYM app_reader.existing_items FOR dba.existing_items;
+```
+
+Point the model at the synonym and connect as `app_reader`.
 
 ```python
 class Meta:
     managed = False
-    db_table = '"dba"."existing_items"'
+    db_table = "existing_items"
 ```
 
 ## Validation
@@ -62,7 +70,7 @@ are future compatibility work.
   candidates to verify with Django 5.2 and `pycubrid`.
 - [CUBRID Lab's Django Cookbook bridge](https://github.com/cubrid-lab/cubrid-cookbook-python/tree/main/templates/django)
   demonstrates reads with a separate CUBRID account. The ORM smoke test exercises
-  that workflow using an owner-qualified unmanaged model.
+  that workflow using a CUBRID synonym and an unmanaged model.
 - [SQLAlchemy CUBRID's support matrix](https://github.com/cubrid-lab/sqlalchemy-cubrid/blob/main/docs/SUPPORT_MATRIX.md)
   provides a model for documenting verified combinations. This project's live CI
   currently exercises Python 3.12, Django 5.2, and CUBRID 11.4.7.
