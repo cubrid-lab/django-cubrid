@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "django-pycubrid"
+version = "0.1.0.dev0"
+description = "A Django ORM backend for CUBRID powered by pycubrid"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["Django>=5.2,<5.3", "pycubrid>=1.18,<2"]
+
+[project.urls]
+Repository = "https://github.com/cubrid-lab/django-cubrid"
+
+[tool.setuptools.packages.find]
+where = ["src"]

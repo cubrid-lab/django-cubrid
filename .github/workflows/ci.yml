@@ -1,0 +1,73 @@
+name: Backend checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      CUBRID_HOST: 127.0.0.1
+      CUBRID_PORT: "33000"
+      CUBRID_DATABASE: django_smoke
+      CUBRID_USER: dba
+      CUBRID_PASSWORD: ""
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build and install the wheel
+        run: |
+          python -m pip install build
+          python -m build
+          python -m pip install dist/*.whl
+      - name: Run unit tests
+        run: python -m unittest discover -s tests
+      - name: Start CUBRID 11.4.7
+        run: |
+          docker run --detach --name django-cubrid-ci \
+            --publish 127.0.0.1:33000:33000 --env CUBRID_DB=django_smoke \
+            cubrid/cubrid:11.4@sha256:a8c8792f8092cb4ddf200cf0ab1bb6caac164194d9aec9d6ff2a828c3ec1b604
+      - name: Wait for the database
+        run: |
+          python - <<'PY'
+          import os
+          import time
+
+          import pycubrid
+
+          for attempt in range(60):
+              try:
+                  with pycubrid.connect(
+                      host=os.environ["CUBRID_HOST"],
+                      port=int(os.environ["CUBRID_PORT"]),
+                      database=os.environ["CUBRID_DATABASE"],
+                      user=os.environ["CUBRID_USER"],
+                      password=os.environ["CUBRID_PASSWORD"],
+                      connect_timeout=2,
+                  ) as db:
+                      with db.cursor() as cursor:
+                          cursor.execute("SELECT 1")
+                          cursor.fetchone()
+                  break
+              except pycubrid.Error:
+                  if attempt == 59:
+                      raise
+                  time.sleep(2)
+          PY
+      - name: Verify the Django ORM against CUBRID
+        run: python tests/live_smoke.py
+      - name: Show CUBRID logs on failure
+        if: failure()
+        run: docker logs django-cubrid-ci
+      - name: Stop the disposable database
+        if: always()
+        run: docker rm -f django-cubrid-ci || true
