@@ -1,28 +1,32 @@
 """Validate the initial backend against a disposable, empty CUBRID database."""
 
 import os
+from uuid import uuid4
 
 import django
 from django.conf import settings
 from django.core.management import call_command
-from django.db import connection, transaction
+from django.db import DatabaseError, connection, connections, transaction
 
 
 def main():
+    reader = f"django_reader_{uuid4().hex[:8]}"
+    database = {
+        "ENGINE": "django_pycubrid",
+        "NAME": os.environ["CUBRID_DATABASE"],
+        "HOST": os.environ.get("CUBRID_HOST", "localhost"),
+        "PORT": os.environ.get("CUBRID_PORT", "33000"),
+        "USER": "dba",
+        "PASSWORD": os.environ["CUBRID_PASSWORD"],
+    }
     settings.configure(
         INSTALLED_APPS=["smoke_app"],
         DEFAULT_AUTO_FIELD="django.db.models.BigAutoField",
         USE_TZ=True,
         TIME_ZONE="UTC",
         DATABASES={
-            "default": {
-                "ENGINE": "django_pycubrid",
-                "NAME": os.environ["CUBRID_DATABASE"],
-                "HOST": os.environ.get("CUBRID_HOST", "localhost"),
-                "PORT": os.environ.get("CUBRID_PORT", "33000"),
-                "USER": os.environ.get("CUBRID_USER", "dba"),
-                "PASSWORD": os.environ["CUBRID_PASSWORD"],
-            }
+            "default": database,
+            "reader": {**database, "USER": reader, "PASSWORD": ""},
         },
     )
     django.setup()
@@ -65,7 +69,23 @@ def main():
                     "INSERT INTO django_pycubrid_existing (id, name) VALUES (%s, %s)",
                     [1, "existing record"],
                 )
-            assert ExistingItem.objects.get(pk=1).name == "existing record"
+                cursor.execute(f"CREATE USER {reader}")
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute(f"GRANT SELECT ON django_pycubrid_existing TO {reader}")
+                read_only_items = ExistingItem.objects.using("reader")
+                assert read_only_items.get(pk=1).name == "existing record"
+                try:
+                    read_only_items.filter(pk=1).update(name="unexpected change")
+                except DatabaseError:
+                    pass
+                else:
+                    raise AssertionError("The reader could update a table with only SELECT granted.")
+                assert ExistingItem.objects.get(pk=1).name == "existing record"
+            finally:
+                connections["reader"].close()
+                with connection.cursor() as cursor:
+                    cursor.execute(f"DROP USER {reader}")
         finally:
             with connection.cursor() as cursor:
                 cursor.execute("DROP TABLE django_pycubrid_existing")

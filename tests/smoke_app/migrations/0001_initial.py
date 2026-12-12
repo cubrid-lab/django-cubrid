@@ -19,6 +19,6 @@ class Migration(migrations.Migration):
                 ("id", models.BigAutoField(primary_key=True, serialize=False)),
                 ("name", models.CharField(max_length=120)),
             ],
-            options={"managed": False, "db_table": "django_pycubrid_existing"},
+            options={"managed": False, "db_table": '"dba"."django_pycubrid_existing"'},
         ),
     ]

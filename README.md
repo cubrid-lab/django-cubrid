@@ -26,21 +26,43 @@ DATABASES = {
 
 Import `os` in your settings module. Use a disposable database while evaluating migrations.
 For a pre-existing table, map its columns explicitly in a model with `managed = False`
-and use an account with read-only grants.
+and use an account with `SELECT` grants. When the database account differs from the
+table owner, qualify the table by quoting both parts separately.
+
+```python
+class Meta:
+    managed = False
+    db_table = '"dba"."existing_items"'
+```
 
 ## Validation
 
 ```sh
 python -m unittest discover -s tests
-CUBRID_DATABASE=testdb CUBRID_USER=dba CUBRID_PASSWORD='' python tests/live_smoke.py
+CUBRID_DATABASE=testdb CUBRID_PASSWORD='' python tests/live_smoke.py
 ```
 
-The live smoke test expects an empty, disposable CUBRID database. It applies and
-reverses a Django migration, exercises ORM CRUD, verifies an atomic rollback,
-and reads a pre-existing table through an unmanaged model. The smoke test
-creates Django's migration tracking table. `CUBRID_HOST` and `CUBRID_PORT` default
-to `localhost` and `33000`.
+The live smoke test expects an empty, disposable CUBRID database and uses the
+`dba` account to provision fixtures. It applies and reverses a Django migration,
+exercises ORM CRUD, and verifies an atomic rollback. It also checks that a
+second account with `SELECT` grants can read an unmanaged model and cannot update
+its rows. The smoke test creates Django's migration tracking table.
+`CUBRID_HOST` and `CUBRID_PORT` default to `localhost` and `33000`.
 
 The current scope is simple single-table models and basic lookups. Broader
 Django migration operations, savepoints, relation handling, and `inspectdb`
 are future compatibility work.
+
+## Development references
+
+- [Django 5.2's backend interfaces and test suite](https://github.com/django/django/tree/stable/5.2.x)
+  define the ORM contract. Use focused upstream test groups as backend features are added.
+- [zimbrul-co/django_cubrid](https://github.com/zimbrul-co/django_cubrid) documents
+  CUBRID-specific behavior with `cubrid_db`. Use its feature and test notes as
+  candidates to verify with Django 5.2 and `pycubrid`.
+- [CUBRID Lab's Django Cookbook bridge](https://github.com/cubrid-lab/cubrid-cookbook-python/tree/main/templates/django)
+  demonstrates reads with a separate CUBRID account. The ORM smoke test exercises
+  that workflow using an owner-qualified unmanaged model.
+- [SQLAlchemy CUBRID's support matrix](https://github.com/cubrid-lab/sqlalchemy-cubrid/blob/main/docs/SUPPORT_MATRIX.md)
+  provides a model for documenting verified combinations. This project's live CI
+  currently exercises Python 3.12, Django 5.2, and CUBRID 11.4.7.
