@@ -83,7 +83,7 @@ def main():
                     try:
                         read_only_items.filter(pk=1).update(name="unexpected change")
                     except DatabaseError as exc:
-                        if "authorization" not in str(exc).lower():
+                        if "update is not authorized" not in str(exc).lower():
                             raise
                     else:
                         raise AssertionError("The reader could update a table with only SELECT granted.")
