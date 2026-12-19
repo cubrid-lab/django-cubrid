@@ -31,6 +31,7 @@ follow [CONTRIBUTING.md](CONTRIBUTING.md); everything there applies to agents to
 | `src/django_pycubrid/client.py` | `DatabaseClient` for `manage.py dbshell` (csql) |
 | `src/django_pycubrid/creation.py` | `DatabaseCreation`: uses `TEST.NAME`, never creates or drops databases |
 | `tests/smoke_app/` | Django app and migration used by the live test |
+| `tests/smoke_relations/` | Models used by the live many-to-many and one-to-one checks |
 | `Makefile` | uv-based install, test, build and live-smoke targets |
 | `.github/workflows/ci.yml` | Lock check, uv build, installed-wheel tests, live smoke |
 

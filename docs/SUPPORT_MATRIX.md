@@ -45,7 +45,9 @@ Status values:
 | Migrations | A default that Django adds only to fill existing rows of a `NOT NULL` column stays on the column (CUBRID has no `DROP DEFAULT`); ORM inserts always send values | Limitation | `tests/test_schema.py` |
 | Migrations | Partial (`condition=`) and expression indexes, check constraints, table and column comments | Not supported (feature flags off) | — |
 | Relations | `ForeignKey` joins, `select_related`, reverse accessors; the database creates an index for each foreign key | Verified | `check_schema` |
-| Relations | `ManyToManyField`, `OneToOneField` | Not verified | — |
+| Relations | `ManyToManyField` with an automatic or explicit `through` table: `add()` (rows that already exist are skipped), `remove()`, `set()`, `clear()`, `through_defaults`, reverse accessors, filters across the relation, `prefetch_related`, cascading deletes of through rows, the unique constraint on a `through` model | Verified | `tests/live_smoke.py` (`check_relations`, `tests/smoke_relations`) |
+| Relations | `OneToOneField`: forward and reverse access, `select_related`, the unique constraint (a second row raises `IntegrityError`), multi-table inheritance (`parent_link` primary key) | Verified | `check_relations` |
+| Migrations | Adding and removing a `ManyToManyField` (creating and dropping its through table) | Verified | `check_relations` (`smoke_relations` migration `0002`, reversed and reapplied) |
 | Fields | `BigAutoField`, `CharField`, `IntegerField` | Verified | `smoke_app.Item` |
 | Fields | `DateField`, `DateTimeField`, `TimeField` | Verified | `smoke_app.Event` |
 | Fields | `BooleanField` (filters compare with `= True`/`= False`), `SmallIntegerField`, `BigIntegerField`, `TextField`, `DecimalField`, `FloatField`, `SlugField`, `FilePathField` | Verified, including `NULL` and range limits | `smoke_app.Typed`, `check_field_types` |
@@ -86,6 +88,7 @@ Status values:
 | Management | `dbshell` with a non-default server port | Not supported: csql connects through the CUBRID master process (`cubrid_port_id`), not the broker `PORT` | — |
 | Upstream | Django 5.2.20 test modules `basic`, `lookup`, `transactions`, `null_queries`, `dates`, `datetimes`, `ordering`, `get_or_create`, `aggregation`, `introspection` | 531 tests: pass, except 16 listed expected failures (`DatabaseFeatures.django_test_expected_failures`, with reasons); 21 tests skip themselves on feature flags | CI job "Django test suite subset", `tests/upstream/` |
 | Upstream | Modules `backends`, `update` and others | Not run: they stop during table setup (mixed-case table names, a foreign key to a non-primary-key `to_field`) | — |
+| Upstream | Modules `many_to_many`, `one_to_one`, `m2m_through` | Not run: their models use `ForeignKey(to_field=...)` to a non-primary-key column, which CUBRID can't create, so table setup stops | #48 |
 | Relations | `ForeignKey(to_field=...)` pointing at a unique column that isn't the primary key | Not supported by CUBRID: a foreign key must reference the primary key | Django's `update` test models |
 
 ## Keeping this page accurate
