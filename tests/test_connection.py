@@ -166,3 +166,28 @@ class SavepointSqlTests(TestCase):
         wrapper.savepoint_commit(sid)
         executed = [call.args[0] for call in cursor.execute.call_args_list]
         self.assertEqual(executed, [f'SAVEPOINT "{sid}"'])
+
+
+class DbshellTests(TestCase):
+    def args(self, **database):
+        wrapper = make_wrapper(**database)
+        return wrapper.client.settings_to_cmd_args_env(wrapper.settings_dict, [])
+
+    def test_defaults(self):
+        self.assertEqual(
+            self.args(NAME="sample"), (["csql", "-C", "-u", "dba", "sample@localhost"], None)
+        )
+
+    def test_explicit_settings_and_parameters(self):
+        wrapper = make_wrapper(NAME="orders", HOST="db.internal", PORT="33100", USER="app")
+        args, env = wrapper.client.settings_to_cmd_args_env(
+            wrapper.settings_dict, ["-c", "SELECT 1"]
+        )
+        self.assertEqual(args, ["csql", "-C", "-u", "app", "orders@db.internal", "-c", "SELECT 1"])
+        self.assertIsNone(env)
+
+    def test_password_never_reaches_the_command_line(self):
+        args, env = self.args(NAME="sample", USER="app", PASSWORD="s3cret!")
+        self.assertNotIn("s3cret!", " ".join(args))
+        self.assertNotIn("-p", args)
+        self.assertIsNone(env)
