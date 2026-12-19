@@ -44,7 +44,8 @@ Status values:
 | Migrations | Django's `django_migrations` table | Verified | `tests/live_smoke.py` |
 | Migrations | Add/remove/alter fields, indexes, unique constraints, foreign keys, renames | Not supported | #21 |
 | Fields | `BigAutoField`, `CharField`, `IntegerField` | Verified | `smoke_app.Item` |
-| Fields | `AutoField`, `SmallAutoField`, `BooleanField`, `SmallIntegerField`, `BigIntegerField`, `TextField`, `DateField`, `DateTimeField`, `TimeField`, `DecimalField`, `FloatField` | Declared | `DatabaseWrapper.data_types`; round-trip tests in #20 |
+| Fields | `DateField`, `DateTimeField`, `TimeField` | Verified | `smoke_app.Event` |
+| Fields | `AutoField`, `SmallAutoField`, `BooleanField`, `SmallIntegerField`, `BigIntegerField`, `TextField`, `DecimalField`, `FloatField` | Declared | `DatabaseWrapper.data_types`; round-trip tests in #20 |
 | Fields | `UUIDField`, `BinaryField`, `DurationField`, positive integer fields, `GenericIPAddressField` | Not supported (no mapping) | #20 |
 | Fields | `JSONField` | Not supported (`supports_json_field = False`) | — |
 | Fields | Foreign keys and other relations | Not supported | #21 |
@@ -53,8 +54,9 @@ Status values:
 | Queries | `iexact`, `contains`, `icontains`, `startswith`, `istartswith`, `endswith`, `iendswith`, with values or expressions on the right; `%`, `_` and `\` in values match literally | Verified | `tests/live_smoke.py` (`check_lookups`), `tests/test_lookups.py` |
 | Queries | Case-insensitive lookups fold ASCII letters only (CUBRID's `UPPER()` with the default collation leaves `ü`, `ï` and other letters unchanged) | Limitation, verified | `check_lookups` |
 | Queries | `regex` (case-sensitive, `REGEXP BINARY`) and `iregex` (`REGEXP`), using CUBRID's regular expression syntax rather than Python's | Verified for simple patterns | `check_lookups` |
-| Queries | Date/time extraction and truncation (`__month`, `__day`, `dates()`, `Trunc`, `Extract`) | Not supported (`NotImplementedError`) | #17 |
-| Queries | Plain `__year` filter (Django turns it into a `BETWEEN` range) | Declared | — |
+| Queries | Date/time extraction (`year`, `quarter`, `month`, `week`, `week_day`, `iso_week_day`, `iso_year`, `day`, `hour`, `minute`, `second`), `__date`, `__time`, `dates()`, `datetimes()` and `Trunc*` on `DateTimeField`, `DateField` and `TimeField` | Verified | `tests/live_smoke.py` (`check_dates`), `tests/test_dates.py` |
+| Queries | Extraction and truncation in another current time zone (`timezone.override`, `tzinfo=`), including daylight saving time | Verified for Asia/Seoul and America/New_York | `check_dates`; converted with CUBRID's `NEW_TIME` |
+| Queries | `TruncTime` and `__time` drop fractional seconds (CUBRID `TIME` has whole seconds) | Limitation | — |
 | Queries | Window functions, `INTERSECT`, `EXCEPT` | Not supported (feature flags off) | — |
 | Transactions | `transaction.atomic()` rollback, checked from a new connection | Verified | `tests/live_smoke.py` |
 | Transactions | `transaction.atomic()` commit, checked from a new connection | Verified | `tests/live_smoke.py` |
