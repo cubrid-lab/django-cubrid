@@ -177,7 +177,7 @@ Keep that installed-wheel guarantee when you change the workflow.
   `fix`, `docs`, `test`, `perf`, `refactor`, `ci`, `build`, `chore`, `style` or
   `revert`. Add `!` before the colon for a breaking change. Keep issue numbers
   and a trailing period out of the title. The `PR title` workflow checks this on
-  every pull request.
+  every pull request, and also accepts GitHub's `Revert "<title>"` form.
 - Issues use the forms in `.github/ISSUE_TEMPLATE/`, and new pull requests start
   from `.github/pull_request_template.md`.
 - Say in the description what you ran locally (offline tests, live smoke, build)
@@ -193,7 +193,8 @@ Keep that installed-wheel guarantee when you change the workflow.
 Dependabot (`.github/dependabot.yml`) opens weekly pull requests for GitHub
 Actions and for the uv lock file. Minor and patch updates of development tools
 come grouped in one pull request. Django and pycubrid always get their own pull
-requests, because their versions define what this backend supports; update
+requests, because their versions define what this backend supports, and Django
+feature releases are left out; update
 docs/SUPPORT_MATRIX.md and CI together with them. Dependabot pull requests get the
 same review and CI as any other.
 

@@ -1,12 +1,12 @@
 name: Bug report
 description: Report a reproducible problem in django-cubrid
-title: "bug: "
+title: "fix: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Write the issue in English and keep the `bug:` title prefix.
+        Write the issue in English and keep the `fix:` title prefix.
         Include the failing SQL when you have it, and the result of running it
         directly on the server with `csql`. Don't include passwords or other
         credentials.

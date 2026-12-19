@@ -29,6 +29,10 @@ jobs:
           TYPES = ("feat", "fix", "docs", "test", "perf", "refactor",
                    "ci", "build", "chore", "style", "revert")
           title = os.environ["PR_TITLE"]
+          # GitHub's Revert button titles a pull request 'Revert "<original title>"'.
+          revert = re.fullmatch(r'Revert "(?P<inner>.+)"', title)
+          if revert:
+              title = revert["inner"]
           errors = []
           match = re.fullmatch(
               r"(?P<type>[^\s(!:]+)(?:\((?P<scope>[^()]*)\))?!?: (?P<desc>.+)", title
@@ -49,7 +53,7 @@ jobs:
           if re.search(r"#\d+", title):
               errors.append("Put issue numbers in the body (Closes #123), not the title.")
           if errors:
-              print(f"Title: {title!r}")
+              print(f"Title: {os.environ['PR_TITLE']!r}")
               for error in errors:
                   print(f"::error::{error}")
               sys.exit(1)
