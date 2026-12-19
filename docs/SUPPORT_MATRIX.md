@@ -1,0 +1,73 @@
+# Support matrix
+
+This page separates what the package **declares** from what has been **measured**.
+Only the "Verified" rows are backed by a test or a CI run. Everything else is either
+declared without measurement or not supported yet. There is no public release yet.
+
+## Versions
+
+| Component | Declared in `pyproject.toml` | Verified in CI | Locked for development (`uv.lock`) |
+|---|---|---|---|
+| Python | `>=3.11` | 3.12 (3.12.16 on GitHub-hosted Ubuntu) | not pinned; contributors use `--python 3.12` |
+| Django | `>=5.2,<5.3` | 5.2.20 | 5.2.20 |
+| pycubrid | `>=1.18,<2` | 1.18.0 | 1.18.0 |
+| CUBRID server | 11.4 (`DatabaseFeatures.minimum_database_version`) | 11.4.7.1995, image `cubrid/cubrid:11.4@sha256:a8c8792f…` | — |
+
+Python 3.11 and 3.13 are declared but not run in CI yet (#23). Other CUBRID releases
+are untested.
+
+**Evidence:** CI run [50426045739](https://github.com/cubrid-lab/django-cubrid/actions/runs/50426045739)
+on commit `5e862fd` installed the built wheel with the locked dependencies on
+CPython 3.12.16, ran the offline tests and printed `PASS: CUBRID 11.4.7.1995` from
+`tests/live_smoke.py`. The same workflow runs on every pull request; check the
+final-head run before relying on this table.
+
+## ORM features
+
+Status values:
+
+- **Verified:** exercised against a real CUBRID server by `tests/live_smoke.py`, or
+  checked offline by `tests/test_backend.py` where no server is involved.
+- **Declared:** mapped or flagged in the backend, but no test exercises it.
+- **Not supported:** fails today, or is switched off by a feature flag.
+
+| Area | Feature | Status | Evidence / tracking |
+|---|---|---|---|
+| Connection | Load `ENGINE = "django_pycubrid"` without connecting | Verified (offline) | `test_engine_loads_without_connecting` |
+| Connection | `HOST`, `PORT` (default 33000), `NAME`, `USER`, `PASSWORD` | Verified for the smoke settings | `tests/live_smoke.py`; full forwarding tests in #10 |
+| Cursor | `%s` placeholders converted to `?`, `%%` kept as `%` | Verified (offline) | `test_percent_escapes_and_placeholders` |
+| Cursor | Named (`%(name)s`) parameters | Not supported, raises `NotSupportedError` | `test_named_parameters_fail_explicitly` |
+| Migrations | `CreateModel` and reversing it (drop table) | Verified | `tests/live_smoke.py` |
+| Migrations | Django's `django_migrations` table | Verified | `tests/live_smoke.py` |
+| Migrations | Add/remove/alter fields, indexes, unique constraints, foreign keys, renames | Not supported | #21 |
+| Fields | `BigAutoField`, `CharField`, `IntegerField` | Verified | `smoke_app.Item` |
+| Fields | `AutoField`, `SmallAutoField`, `BooleanField`, `SmallIntegerField`, `BigIntegerField`, `TextField`, `DateField`, `DateTimeField`, `TimeField`, `DecimalField`, `FloatField` | Declared | `DatabaseWrapper.data_types`; round-trip tests in #20 |
+| Fields | `UUIDField`, `BinaryField`, `DurationField`, positive integer fields, `GenericIPAddressField` | Not supported (no mapping) | #20 |
+| Fields | `JSONField` | Not supported (`supports_json_field = False`) | — |
+| Fields | Foreign keys and other relations | Not supported | #21 |
+| Queries | `create`, `get`, `filter(pk=…)`, `update`, `delete`, `exists` | Verified | `tests/live_smoke.py` |
+| Queries | `gt`, `gte`, `lt`, `lte` lookups | Declared | `DatabaseWrapper.operators` |
+| Queries | `in` lookup | Declared (compiles with Django's generic lookup) | — |
+| Queries | `contains`, `startswith`, `iexact` and other pattern lookups, `regex` | Not supported (fails while compiling the query) | #16 |
+| Queries | Date/time extraction and truncation (`__month`, `__day`, `dates()`, `Trunc`, `Extract`) | Not supported (`NotImplementedError`) | #17 |
+| Queries | Plain `__year` filter (Django turns it into a `BETWEEN` range) | Declared | — |
+| Queries | Window functions, `INTERSECT`, `EXCEPT` | Not supported (feature flags off) | — |
+| Transactions | `transaction.atomic()` rollback | Verified | `tests/live_smoke.py` |
+| Transactions | `transaction.atomic()` commit | Declared | #10 |
+| Transactions | Savepoints, nested `atomic()` | Not supported (`uses_savepoints = False`) | #19 |
+| Time zones | `USE_TZ = True` with naive `DATETIME` columns, converted in Python | Declared | `DatabaseOperations` converters |
+| Time zones | Database time zone support | Not supported (`supports_timezones = False`) | — |
+| Accounts | Unmanaged model read through a synonym by a `SELECT`-only account; `UPDATE` denied | Verified | `tests/live_smoke.py` |
+| Introspection | `get_table_list` (`table_names()`) | Verified | `tests/live_smoke.py` |
+| Introspection | Columns, keys, constraints, relations, `inspectdb` | Not supported | #21 |
+| Management | `manage.py test` (test database creation) | Not supported: CUBRID rejects `CREATE DATABASE` | #18 |
+| Management | `manage.py dbshell` | Not supported | #22 |
+| Upstream | Django's own test suite | Not run | #24 |
+
+## Keeping this page accurate
+
+- Change a row to **Verified** only in the pull request that adds the test, and
+  name the test here.
+- Update the versions table from the final-head CI run of the change that alters CI
+  or the lock.
+- Keep README's summary consistent with this page.
