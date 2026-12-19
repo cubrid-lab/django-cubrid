@@ -12,14 +12,70 @@ if not settings.configured:
     )
     django.setup()
 
-from django.db import connections, models
+from django.core.management.color import no_style
+from django.db import NotSupportedError, connections, models
 
-from django_pycubrid.introspection import FieldInfo
-from django_pycubrid.operations import flush_order
+from django_pycubrid.introspection import FieldInfo, fold_identifier
+from django_pycubrid.operations import cascade_tables, flush_order
 
 
 class Shelf(models.Model):
     label = models.CharField(max_length=30)
+
+    class Meta:
+        app_label = "schema_sql"
+
+
+class Reader(models.Model):
+    name = models.CharField(max_length=30)
+
+    class Meta:
+        app_label = "schema_sql"
+
+
+class Country(models.Model):
+    code = models.CharField(max_length=2, unique=True)
+
+    class Meta:
+        app_label = "schema_sql"
+
+
+class Loan(models.Model):
+    shelf = models.ForeignKey(Shelf, models.CASCADE)
+    reader = models.ForeignKey(Reader, models.CASCADE)
+
+    class Meta:
+        app_label = "schema_sql"
+
+
+class City(models.Model):
+    country = models.ForeignKey(Country, models.CASCADE, to_field="code")
+    capital_of = models.ForeignKey(Country, models.CASCADE, related_name="+", null=True)
+    relaxed = models.ForeignKey(
+        Country, models.CASCADE, to_field="code", db_constraint=False, related_name="+"
+    )
+    twin = models.OneToOneField(
+        Country, models.CASCADE, to_field="code", related_name="+", null=True
+    )
+
+    class Meta:
+        app_label = "schema_sql"
+
+
+class UnmappedField(models.Field):
+    def db_type(self, connection):
+        return None
+
+
+class Region(models.Model):
+    number = models.IntegerField(unique=True)
+
+    class Meta:
+        app_label = "schema_sql"
+
+
+class Office(models.Model):
+    region = models.ForeignKey(Region, models.CASCADE, to_field="number")
 
     class Meta:
         app_label = "schema_sql"
@@ -79,12 +135,180 @@ class SchemaSqlTests(TestCase):
         sql = collected(lambda editor: editor.remove_index(Shelf, index))
         self.assertEqual(sql, ['DROP INDEX "shelf_label_idx" ON "schema_sql_shelf";'])
 
+    def test_many_to_many_field_with_through_model_has_no_column(self):
+        readers = field(Shelf, "readers", models.ManyToManyField(Reader, through=Loan))
+        self.assertEqual(collected(lambda editor: editor.add_field(Shelf, readers)), [])
+        self.assertEqual(collected(lambda editor: editor.remove_field(Shelf, readers)), [])
+
+    def test_unmapped_concrete_field_is_rejected(self):
+        unmapped = field(Shelf, "odd", UnmappedField())
+        with self.assertRaisesRegex(NotSupportedError, "no mapping for UnmappedField"):
+            collected(lambda editor: editor.add_field(Shelf, unmapped))
+
+    def test_table_rename_that_only_changes_case_is_skipped(self):
+        # CUBRID stores identifiers in lower case, so "Shelf" and "shelf" are one table.
+        sql = collected(lambda editor: editor.alter_db_table(Shelf, "Shelf_Items", "shelf_items"))
+        self.assertEqual(sql, [])
+        sql = collected(lambda editor: editor.alter_db_table(Shelf, "Shelf_Items", "Racks"))
+        self.assertEqual(sql, ['ALTER TABLE "Shelf_Items" RENAME TO "Racks";'])
+
+    def test_column_rename_that_only_changes_case_is_skipped(self):
+        old = Shelf._meta.get_field("label")
+        new = field(Shelf, "label", models.CharField(max_length=30, db_column="LABEL"))
+        sql = collected(lambda editor: editor.alter_field(Shelf, old, new))
+        self.assertEqual(sql, [])
+        new = field(Shelf, "label", models.CharField(max_length=40, db_column="Label"))
+        sql = collected(lambda editor: editor.alter_field(Shelf, old, new))
+        self.assertEqual(sql, ['ALTER TABLE "schema_sql_shelf" MODIFY "label" VARCHAR(40);'])
+
     def test_literal_defaults(self):
         editor = connections["default"].schema_editor(collect_sql=True)
         self.assertEqual(editor.prepare_default("it's"), "'it''s'")
         self.assertEqual(editor.prepare_default(b"\x00\xff"), "X'00ff'")
         self.assertEqual(editor.prepare_default(True), "1")
         self.assertEqual(editor.prepare_default(None), "NULL")
+
+
+class IdentifierCaseTests(TestCase):
+    def test_identifiers_compare_in_lower_case(self):
+        connection = connections["default"]
+        self.assertEqual(connection.introspection.identifier_converter("Mixed_Case"), "mixed_case")
+        self.assertTrue(connection.features.ignores_table_name_case)
+
+    def test_only_ascii_letters_are_folded(self):
+        # CUBRID stores "ÈABC" as "Èabc"; str.lower() would give "èabc".
+        connection = connections["default"]
+        self.assertEqual(fold_identifier("ÈABC_Ä1"), "Èabc_Ä1")
+        self.assertEqual(connection.introspection.identifier_converter("ÈABC"), "Èabc")
+
+    def test_introspection_looks_up_the_ascii_folded_name(self):
+        connection = connections["default"]
+        cursor = mock.Mock()
+        cursor.fetchall.return_value = []
+        connection.introspection.get_sequences(cursor, "ÈABC")
+        self.assertEqual(cursor.execute.call_args.args[1], ["Èabc"])
+
+    def test_renames_between_non_ascii_cases_are_kept(self):
+        sql = collected(lambda editor: editor.alter_db_table(Shelf, "Èabc", "èabc"))
+        self.assertEqual(sql, ['ALTER TABLE "Èabc" RENAME TO "èabc";'])
+        sql = collected(lambda editor: editor.alter_db_table(Shelf, "ÈABC", "Èabc"))
+        self.assertEqual(sql, [])
+
+    def test_column_renames_between_non_ascii_cases_are_kept(self):
+        old = field(Shelf, "label", models.CharField(max_length=30, db_column="Èlabel"))
+        new = field(Shelf, "label", models.CharField(max_length=30, db_column="èlabel"))
+        sql = collected(lambda editor: editor.alter_field(Shelf, old, new))
+        self.assertEqual(len(sql), 1, sql)
+        self.assertIn("RENAME", sql[0])
+        self.assertIn('"Èlabel"', sql[0])
+        self.assertIn('"èlabel"', sql[0])
+
+
+class NonPrimaryKeyForeignKeyTests(TestCase):
+    """CUBRID accepts foreign keys only to the primary key (checked on 11.4.7)."""
+
+    def test_create_table_skips_constraint_and_indexes_the_column(self):
+        sql = collected(lambda editor: editor.create_model(City))
+        self.assertEqual(len(sql), 4, sql)
+        self.assertTrue(sql[0].startswith('CREATE TABLE "schema_sql_city"'), sql)
+        # A one-to-one key is UNIQUE, which needs no extra index.
+        self.assertIn('"twin_id" VARCHAR(2) NULL UNIQUE', sql[0])
+        # The key to the primary key still gets its constraint (and CUBRID's own index).
+        self.assertRegex(
+            sql[1],
+            r'^ALTER TABLE "schema_sql_city" ADD CONSTRAINT "\w+" FOREIGN KEY '
+            r'\("capital_of_id"\) REFERENCES "schema_sql_country" \("id"\);$',
+        )
+        # The key to a unique column gets an index instead, like db_constraint=False.
+        self.assertRegex(sql[2], r'^CREATE INDEX "\w+" ON "schema_sql_city" \("country_id"\);$')
+        self.assertRegex(sql[3], r'^CREATE INDEX "\w+" ON "schema_sql_city" \("relaxed_id"\);$')
+
+    def test_add_field_skips_constraint(self):
+        partner = field(
+            City, "partner", models.ForeignKey(Country, models.CASCADE, to_field="code")
+        )
+        sql = collected(lambda editor: editor.add_field(City, partner))
+        self.assertEqual(len(sql), 2, sql)
+        self.assertTrue(sql[0].startswith('ALTER TABLE "schema_sql_city" ADD COLUMN'), sql)
+        self.assertRegex(sql[1], r'^CREATE INDEX "\w+" ON "schema_sql_city" \("partner_id"\);$')
+
+    def alter(self, old, new, constraints):
+        old = field(Office, "region", old)
+        new = field(Office, "region", new)
+        with mock.patch(
+            "django_pycubrid.schema.DatabaseSchemaEditor._constraint_names",
+            side_effect=constraints,
+        ) as names:
+            sql = collected(lambda editor: editor.alter_field(Office, old, new))
+        return sql, names
+
+    def test_alter_to_primary_key_creates_constraint(self):
+        sql, names = self.alter(
+            models.ForeignKey(Region, models.CASCADE, to_field="number"),
+            models.ForeignKey(Region, models.CASCADE),
+            # The plain index on the column; then no foreign key for Django to drop.
+            [["schema_sql_office_region_id_0a1b2c3d"], []],
+        )
+        self.assertEqual(
+            sql[0],
+            'DROP INDEX "schema_sql_office_region_id_0a1b2c3d" ON "schema_sql_office";',
+        )
+        self.assertEqual(len(sql), 2, sql)
+        self.assertRegex(
+            sql[1],
+            r'^ALTER TABLE "schema_sql_office" ADD CONSTRAINT "\w+" FOREIGN KEY '
+            r'\("region_id"\) REFERENCES "schema_sql_region" \("id"\);$',
+        )
+        self.assertEqual(names.call_args_list[0].kwargs["index"], True)
+        self.assertEqual(names.call_args_list[1].kwargs["foreign_key"], True)
+
+    def test_alter_away_from_primary_key_drops_constraint_and_indexes(self):
+        sql, _ = self.alter(
+            models.ForeignKey(Region, models.CASCADE),
+            models.ForeignKey(Region, models.CASCADE, to_field="number"),
+            [["fk_office_region"]],
+        )
+        self.assertEqual(
+            sql,
+            [
+                'ALTER TABLE "schema_sql_office" DROP CONSTRAINT "fk_office_region";',
+                sql[1],
+            ],
+        )
+        self.assertRegex(sql[1], r'^CREATE INDEX "\w+" ON "schema_sql_office" \("region_id"\);$')
+
+    def test_alter_between_non_primary_key_targets_changes_nothing(self):
+        sql, names = self.alter(
+            models.ForeignKey(Region, models.CASCADE, to_field="number"),
+            models.ForeignKey(Region, models.CASCADE, to_field="number", related_name="+"),
+            [],
+        )
+        self.assertEqual(sql, [])
+        names.assert_not_called()
+
+    def test_missing_to_field_is_left_to_django_checks(self):
+        broken = models.ForeignKey(Country, models.CASCADE, to_field="missing")
+        broken.contribute_to_class(Shelf, "broken")
+        try:
+            ids = [message.id for message in broken.check(databases=["default"])]
+        finally:
+            Shelf._meta.local_fields.remove(broken)
+            Shelf._meta._expire_cache()
+        self.assertIn("fields.E312", ids)
+        self.assertNotIn("cubrid.W001", ids)
+
+    def test_system_check_warns(self):
+        def ids(name):
+            # The schema_sql app isn't installed, so Django also reports fields.E300.
+            messages = City._meta.get_field(name).check(databases=["default"])
+            return [message for message in messages if message.id.startswith("cubrid.")]
+
+        (warning,) = ids("country")
+        self.assertEqual(warning.id, "cubrid.W001")
+        self.assertIn("'schema_sql.Country.code'", warning.msg)
+        self.assertEqual(ids("capital_of"), [])
+        self.assertEqual(ids("relaxed"), [])
+        self.assertEqual([warning.id for warning in ids("twin")], ["cubrid.W001"])
 
 
 class IntrospectionTypeTests(TestCase):
@@ -211,3 +435,78 @@ class CompositeForeignKeyTests(TestCase):
             self.introspect("get_relations", None, "cc"),
             {"x": ("a", "pp"), "y": ("b", "pp"), "w": ("id", "writer")},
         )
+
+
+class CascadeTablesTests(TestCase):
+    def test_no_referencing_tables(self):
+        self.assertEqual(cascade_tables(["writer"], [("book", "shelf")]), [])
+
+    def test_referencing_tables_are_found_transitively(self):
+        edges = [("book", "writer"), ("review", "book"), ("other", "shelf")]
+        self.assertEqual(cascade_tables(["Writer"], edges), ["book", "review"])
+
+    def test_tables_in_the_set_and_cycles_are_not_repeated(self):
+        edges = [("book", "writer"), ("writer", "book"), ("note", "note"), ("note", "book")]
+        self.assertEqual(cascade_tables(["writer", "book"], edges), ["note"])
+
+
+class SqlFlushTests(TestCase):
+    """Statements sql_flush generates, with the catalog lookups replaced."""
+
+    edges = [("book", "writer"), ("review", "book"), ("unrelated", "shelf")]
+
+    def flush_keys(self, tables):
+        keys = [
+            ("book", "author_id", "writer", False),
+            ("review", "book_id", "book", True),
+            ("unrelated", "shelf_id", "shelf", False),
+        ]
+        names = {table.lower(): table for table in tables}
+        return [
+            (names[table], column, names[target], nullable)
+            for table, column, target, nullable in keys
+            if table in names and target in names
+        ]
+
+    def sql_flush(self, tables, **kwargs):
+        connection = connections["default"]
+        introspection = connection.introspection
+        with (
+            mock.patch.object(introspection, "_foreign_key_edges", return_value=self.edges) as e,
+            mock.patch.object(introspection, "_flush_foreign_keys", side_effect=self.flush_keys),
+        ):
+            statements = connection.ops.sql_flush(no_style(), tables, **kwargs)
+        return statements, e.called
+
+    def test_without_cascade_only_the_given_tables_are_emptied(self):
+        statements, looked_up = self.sql_flush(["writer"])
+        self.assertEqual(statements, ['DELETE FROM "writer"'])
+        self.assertFalse(looked_up)
+
+    def test_cascade_empties_referencing_tables_first(self):
+        statements, _ = self.sql_flush(["writer"], allow_cascade=True)
+        self.assertEqual(
+            statements,
+            ['DELETE FROM "review"', 'DELETE FROM "book"', 'DELETE FROM "writer"'],
+        )
+
+    def test_cascade_with_no_tables_does_nothing(self):
+        self.assertEqual(self.sql_flush([], allow_cascade=True), ([], False))
+
+
+class ForeignKeyEdgeOwnerTests(TestCase):
+    """A cascade follows only keys into tables that the connected user owns."""
+
+    def test_keys_into_another_owners_table_are_ignored(self):
+        introspection = connections["default"].introspection
+        cursor = mock.MagicMock()
+        cursor.fetchall.return_value = [("note",), ("memo",)]
+        cursor.fetchone.return_value = ("dba",)
+        cursor.__enter__.return_value = cursor
+        targets = {"note": ["other.writer"], "memo": ["dba.writer", "writer"]}
+        with (
+            mock.patch.object(introspection.connection, "cursor", return_value=cursor),
+            mock.patch.object(introspection, "_referenced_tables", side_effect=targets.get),
+        ):
+            edges = introspection._foreign_key_edges()
+        self.assertEqual(edges, [("memo", "writer")])
