@@ -33,6 +33,9 @@ The Makefile wraps the common commands, all through uv and the lock:
 |---|---|
 | `make install` | `uv sync --locked`; fails when the lock is stale |
 | `make test` | Offline unit tests, no database or credentials |
+| `make lint` | `ruff check src tests` (never modifies files) |
+| `make format-check` | `ruff format --check src tests` (never modifies files) |
+| `make format` | Applies Ruff fixes and formatting |
 | `make build` | `uv build`, wheel and sdist into `dist/` |
 | `make live-smoke` | The live smoke test; requires `CUBRID_DATABASE` and `CUBRID_PASSWORD` |
 | `make help` | Lists the targets |
@@ -40,6 +43,19 @@ The Makefile wraps the common commands, all through uv and the lock:
 When you change dependencies in `pyproject.toml`, run `uv lock` and commit the
 updated `uv.lock` in the same pull request. Don't widen or narrow the public
 dependency bounds as a side effect of another change.
+
+## Lint and formatting
+
+[Ruff](https://docs.astral.sh/ruff/) 0.17.7 is pinned in the `dev` dependency group
+(PEP 735), so `uv sync --locked` installs it and the package never depends on it.
+The configuration in `pyproject.toml` targets Python 3.11, allows 100-character
+lines and selects only the `E4`, `E7`, `E9` and `F` rules, like pycubrid and
+sqlalchemy-cubrid.
+
+```sh
+uv run --locked ruff check src tests
+uv run --locked ruff format --check src tests
+```
 
 ## Tests
 
@@ -77,7 +93,8 @@ docker rm -f django-cubrid-smoke
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` checks that `uv.lock` is current, builds the wheel and
+`.github/workflows/ci.yml` checks that `uv.lock` is current, runs the Ruff lint
+and format checks, builds the wheel and
 sdist with `uv build`, installs the **built wheel** with the locked runtime
 dependencies into a separate environment, confirms that the module is imported
 from that installation rather than from `src/`, and then runs the offline tests

@@ -36,6 +36,12 @@ jobs:
             uv.lock
       - name: Check that uv.lock is current
         run: uv lock --check
+      # Ruff comes from the locked dev group; it is never installed into the wheel
+      # environment below.
+      - name: Lint with Ruff
+        run: uv run --locked --only-group dev ruff check src tests
+      - name: Check formatting with Ruff
+        run: uv run --locked --only-group dev ruff format --check src tests
       - name: Build the wheel and sdist
         run: |
           uv build
