@@ -8,7 +8,8 @@ follow [CONTRIBUTING.md](CONTRIBUTING.md); everything there applies to agents to
 - Experimental Django 5.2 ORM backend for CUBRID on top of the pycubrid DB-API driver.
 - Distribution `django-pycubrid`, module `django_pycubrid` (`src/django_pycubrid/`).
   Don't rename either.
-- Python 3.11+ is declared; CI exercises Python 3.12, Django 5.2 and CUBRID 11.4.7.
+- Python 3.11+ is declared; CI exercises Python 3.11, 3.12 and 3.13 with Django 5.2 and
+  CUBRID 11.4.7.
 - `pyproject.toml` owns the dependency bounds; `uv.lock` pins the development
   environment.
 

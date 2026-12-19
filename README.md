@@ -120,4 +120,4 @@ gives the planned order and the first-release gate.
   that workflow using a CUBRID synonym and an unmanaged model.
 - [SQLAlchemy CUBRID's support matrix](https://github.com/cubrid-lab/sqlalchemy-cubrid/blob/main/docs/SUPPORT_MATRIX.md)
   provides a model for documenting verified combinations. This project's live CI
-  currently exercises Python 3.12, Django 5.2, and CUBRID 11.4.7.
+  currently exercises Python 3.11, 3.12 and 3.13 with Django 5.2 and CUBRID 11.4.7.
