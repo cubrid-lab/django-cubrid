@@ -30,10 +30,17 @@ def convert_placeholders(sql: str) -> str:
 
 
 class Cursor:
+    # The SQL and parameters last passed to execute(), after any execute wrappers
+    # (connection.execute_wrapper()) changed them. Django passes
+    # DatabaseOperations.last_executed_query() the statement as it was before the
+    # wrappers ran, so that method reports this one instead.
+    last_statement: tuple[str, Sequence[Any] | Mapping[str, Any] | None] | None = None
+
     def __init__(self, cursor: DriverCursor) -> None:
         self.cursor = cursor
 
     def execute(self, sql: str, params: Sequence[Any] | Mapping[str, Any] | None = None) -> Cursor:
+        self.last_statement = (sql, params)
         if params is None:
             self.cursor.execute(sql)
         else:
@@ -43,6 +50,7 @@ class Cursor:
         return self
 
     def executemany(self, sql: str, param_list: Sequence[Sequence[Any]]) -> Cursor:
+        self.last_statement = (sql, param_list)
         self.cursor.executemany(convert_placeholders(sql), param_list)
         return self
 

@@ -1,13 +1,20 @@
 """SQL compilers for CUBRID.
 
-The only change from Django's compilers: duration expressions mark their non-duration
-operand with its field type before DatabaseOperations.combine_duration_expression()
-joins them, because CUBRID adds an integer to a TIME in seconds but to a DATETIME in
-milliseconds.
+Two changes from Django's compilers:
+
+- Duration expressions mark their non-duration operand with its field type before
+  DatabaseOperations.combine_duration_expression() joins them, because CUBRID adds an
+  integer to a TIME in seconds but to a DATETIME in milliseconds.
+- UPDATE and DELETE statements that contain a subquery get a ``/*+ RECOMPILE */``
+  hint. CUBRID 11.4 caches one plan for statements that differ only in constants, and
+  for an UPDATE or DELETE with an uncorrelated ``IN (SELECT ...)`` the cached plan
+  kept the subquery's result from its first run: a later statement with other
+  constants changed the rows the earlier one chose. SELECT statements aren't affected.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from django.core.exceptions import FieldError
@@ -23,6 +30,16 @@ __all__ = [
     "SQLInsertCompiler",
     "SQLUpdateCompiler",
 ]
+
+
+_SUBQUERY = re.compile(r"\(\s*SELECT\b", re.IGNORECASE)
+
+
+def recompile_with_subquery(sql: str, keyword: str) -> str:
+    """Add CUBRID's RECOMPILE hint after ``keyword`` when ``sql`` has a subquery."""
+    if sql.startswith(f"{keyword} ") and _SUBQUERY.search(sql):
+        return f"{keyword} /*+ RECOMPILE */{sql[len(keyword) :]}"
+    return sql
 
 
 def _internal_type(expression: Combinable) -> str | None:
@@ -59,12 +76,18 @@ class SQLInsertCompiler(SQLCompiler, compiler.SQLInsertCompiler):
     pass
 
 
+# Django's SQLDeleteCompiler and SQLUpdateCompiler take no arguments in as_sql(), unlike
+# SQLCompiler, which these classes also inherit through this module's SQLCompiler.
 class SQLDeleteCompiler(SQLCompiler, compiler.SQLDeleteCompiler):
-    pass
+    def as_sql(self) -> tuple[str, Any]:  # type: ignore[override]
+        sql, params = super().as_sql()
+        return recompile_with_subquery(sql, "DELETE"), params
 
 
 class SQLUpdateCompiler(SQLCompiler, compiler.SQLUpdateCompiler):
-    pass
+    def as_sql(self) -> tuple[str, Any]:  # type: ignore[override]
+        sql, params = super().as_sql()
+        return recompile_with_subquery(sql, "UPDATE"), params
 
 
 class SQLAggregateCompiler(SQLCompiler, compiler.SQLAggregateCompiler):

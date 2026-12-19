@@ -74,4 +74,16 @@ class DatabaseFeatures(BaseDatabaseFeatures):
         # A foreign key's index is reported as the foreign key constraint, not as a
         # separate index entry.
         "introspection.tests.IntrospectionTests.test_get_constraints_indexes_orders",
+        # CUBRID checks foreign keys on every statement and can neither defer nor
+        # disable them (it has no foreign_key_checks-style setting), so
+        # constraint_checks_disabled() can't let a row point at a missing one, and
+        # deserialize_db_from_string() can't load rows that reference each other.
+        "backends.tests.FkConstraintsTests.test_check_constraints",
+        "backends.tests.FkConstraintsTests.test_check_constraints_sql_keywords",
+        "backends.tests.FkConstraintsTests.test_disable_constraint_checks_context_manager",
+        "backends.tests.FkConstraintsTests.test_disable_constraint_checks_manually",
+        "backends.base.test_creation.TestDeserializeDbFromString.test_circular_reference",
+        "backends.base.test_creation.TestDeserializeDbFromString."
+        "test_circular_reference_with_natural_key",
+        "backends.base.test_creation.TestDeserializeDbFromString.test_self_reference",
     }

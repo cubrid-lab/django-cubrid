@@ -3,6 +3,7 @@
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from unittest import TestCase
+from unittest.mock import Mock
 from uuid import UUID
 
 import django
@@ -17,6 +18,7 @@ if not settings.configured:
 
 from django.db import connections
 
+from django_pycubrid.base import Cursor
 from django_pycubrid.operations import sql_literal
 
 
@@ -108,3 +110,27 @@ class LastExecutedQueryTests(TestCase):
         self.assertTrue(last_query("INSERT INTO t VALUES (%s)", [[1], [2]]).startswith("QUERY = "))
         # The placeholders don't match the parameters.
         self.assertTrue(last_query("SELECT %s, %s", [1]).startswith("QUERY = "))
+
+
+class ExecutedStatementTests(TestCase):
+    """The statement the cursor executed is reported, not the one Django started with.
+
+    Django captures the SQL for connection.queries before execute wrappers run, as
+    the upstream test backends.base.test_base.ExecuteWrapperTests.test_wrapper_debug
+    checks.
+    """
+
+    def test_reports_the_statement_the_cursor_executed(self):
+        cursor = Cursor(Mock())
+        cursor.execute("/* My comment */ SELECT %s", [1])
+        ops = connections["default"].ops
+        self.assertEqual(
+            ops.last_executed_query(cursor, "SELECT %s", [1]), "/* My comment */ SELECT 1"
+        )
+        cursor.execute("SELECT '100%'")
+        self.assertEqual(ops.last_executed_query(cursor, "SELECT 2", None), "SELECT '100%'")
+
+    def test_without_an_executed_statement_the_arguments_are_used(self):
+        cursor = Cursor(Mock())
+        ops = connections["default"].ops
+        self.assertEqual(ops.last_executed_query(cursor, "SELECT %s", [2]), "SELECT 2")

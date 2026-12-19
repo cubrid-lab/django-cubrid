@@ -10,3 +10,7 @@ ordering
 get_or_create
 aggregation
 introspection
+backends
+update
+many_to_many
+one_to_one

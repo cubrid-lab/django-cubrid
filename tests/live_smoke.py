@@ -125,6 +125,38 @@ def check_exists_comparisons(Item):
     Item.objects.all().delete()
 
 
+def check_dml_subqueries(Item, Writer):
+    """UPDATE and DELETE with an IN (SELECT ...) subquery act on the rows it selects now.
+
+    CUBRID reuses a cached plan for statements that differ only in constants, and for
+    an UPDATE or DELETE with an uncorrelated IN (SELECT ...) it also reused the
+    subquery's result from the plan's first run, so a later statement changed the rows
+    an earlier one chose (many-to-many remove() and set() through a manager with a
+    filter hit this). django_pycubrid.compiler adds a RECOMPILE hint to such statements.
+    """
+    writers = [
+        Writer.objects.create(name=f"dml {index}", email=f"dml-{index}@example.com")
+        for index in range(3)
+    ]
+    Item.objects.bulk_create(Item(name="dml", count=writer.pk) for writer in writers)
+    for writer in writers[:2]:
+        chosen = Writer.objects.filter(pk=writer.pk).values("pk")
+        updated = Item.objects.filter(count__in=chosen).update(name=f"updated {writer.pk}")
+        assert updated == 1, (writer.pk, updated)
+    found = dict(Item.objects.values_list("count", "name"))
+    expected = {writer.pk: f"updated {writer.pk}" for writer in writers[:2]}
+    expected[writers[2].pk] = "dml"
+    assert found == expected, (found, expected)
+    for writer in writers[:2]:
+        chosen = Writer.objects.filter(pk=writer.pk).values("pk")
+        deleted, _ = Item.objects.filter(count__in=chosen).delete()
+        assert deleted == 1, (writer.pk, deleted)
+        assert not Item.objects.filter(count=writer.pk).exists(), writer.pk
+    assert list(Item.objects.values_list("count", flat=True)) == [writers[2].pk]
+    Item.objects.all().delete()
+    Writer.objects.filter(pk__in=[writer.pk for writer in writers]).delete()
+
+
 def check_last_executed_query(Item):
     """Logged SQL shows parameters as literals that the server reads back unchanged."""
     from datetime import date, datetime, time, timedelta, timezone
@@ -1041,6 +1073,7 @@ def main():
         check_savepoints(Item)
         check_lookups(Item)
         check_exists_comparisons(Item)
+        check_dml_subqueries(Item, Writer)
         check_last_executed_query(Item)
         check_dates(Event)
         check_field_types(Typed)
