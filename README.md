@@ -80,7 +80,9 @@ its rows. The smoke test creates Django's migration tracking table.
 
 The current scope is simple single-table models and basic lookups. Broader
 Django migration operations, savepoints, relation handling, and `inspectdb`
-are future compatibility work.
+are future compatibility work. [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)
+lists what is verified, declared or unsupported, and [ROADMAP.md](ROADMAP.md)
+gives the planned order and the first-release gate.
 
 ## Development references
 
