@@ -475,6 +475,37 @@ def check_owner_isolation(Writer):
             cursor.execute(f"DROP USER {owner}")
 
 
+def check_non_pk_foreign_key_alter(City, Country):
+    """AlterField between a key to a unique column and a key to the primary key."""
+    from django.db import models
+
+    def visited_from(**kwargs):
+        field = models.ForeignKey(
+            Country, models.SET_NULL, null=True, related_name="visitors", **kwargs
+        )
+        field.set_attributes_from_name("visited_from")
+        field.model = City
+        return field
+
+    def keys():
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(cursor, City._meta.db_table)
+        column = [c for c in constraints.values() if c["columns"] == ["visited_from_id"]]
+        return [tuple(map(str.lower, c["foreign_key"])) for c in column if c["foreign_key"]], [
+            c for c in column if c["index"]
+        ]
+
+    to_code, to_pk = visited_from(to_field="code"), visited_from()
+    with connection.schema_editor() as editor:
+        editor.alter_field(City, to_code, to_pk)
+    foreign, indexes = keys()
+    assert foreign == [(Country._meta.db_table, "id")] and not indexes, (foreign, indexes)
+    with connection.schema_editor() as editor:
+        editor.alter_field(City, to_pk, to_code)
+    foreign, indexes = keys()
+    assert not foreign and indexes, (foreign, indexes)
+
+
 def check_non_pk_foreign_key():
     """ForeignKey(to_field=...) to a unique column that isn't the primary key.
 
@@ -495,6 +526,8 @@ def check_non_pk_foreign_key():
     assert not [c for c in constraints.values() if c["foreign_key"]], constraints
     indexed = {tuple(c["columns"]) for c in constraints.values() if c["index"]}
     assert {("country_id",), ("visited_from_id",)} <= indexed, constraints
+
+    check_non_pk_foreign_key_alter(City, Country)
 
     korea = Country.objects.create(code="KR", name="Korea")
     japan = Country.objects.create(code="JP", name="Japan")
