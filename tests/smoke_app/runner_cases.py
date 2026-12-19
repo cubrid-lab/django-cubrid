@@ -9,7 +9,7 @@ import os
 from django.db import connection
 from django.test import TestCase, TransactionTestCase
 
-from .models import Item
+from .models import Book, Category, Item, Writer
 
 
 class TestDatabaseTests(TransactionTestCase):
@@ -21,6 +21,20 @@ class TestDatabaseTests(TransactionTestCase):
     def test_tables_are_flushed_between_tests(self):
         self.assertEqual(Item.objects.count(), 0)
         Item.objects.create(name="also created in a test", count=2)
+
+
+class RelatedRowsFlushTests(TransactionTestCase):
+    """The flush after each test empties tables that reference each other."""
+
+    def test_1_creates_related_rows(self):
+        author = Writer.objects.create(name="Flush", email="flush@example.com")
+        Book.objects.create(headline="Flushed", author=author, editor=author)
+        parent = Category.objects.create(name="parent")
+        Category.objects.create(name="child", parent=parent)
+
+    def test_2_tables_are_empty(self):
+        for model in (Writer, Book, Category):
+            self.assertFalse(model.objects.exists(), model)
 
 
 class RolledBackTests(TestCase):

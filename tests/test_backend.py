@@ -84,7 +84,7 @@ class BackendWiringTests(TestCase):
             "supports_transactions": True,
             "supports_sequence_reset": False,
             "can_introspect_default": False,
-            "can_introspect_foreign_keys": False,
+            "can_introspect_foreign_keys": True,
             "uses_savepoints": True,
             "can_release_savepoints": False,
             "supports_default_keyword_in_insert": False,

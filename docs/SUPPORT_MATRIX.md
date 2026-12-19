@@ -42,7 +42,11 @@ Status values:
 | Cursor | Named (`%(name)s`) parameters | Not supported, raises `NotSupportedError` | `test_named_parameters_fail_explicitly` |
 | Migrations | `CreateModel` and reversing it (drop table) | Verified | `tests/live_smoke.py` |
 | Migrations | Django's `django_migrations` table | Verified | `tests/live_smoke.py` |
-| Migrations | Add/remove/alter fields, indexes, unique constraints, foreign keys, renames | Not supported | #21 |
+| Migrations | `AddField` (nullable, and `NOT NULL` with a default on a table with rows), `AlterField` (type, length, `NULL` to `NOT NULL` with a default, `db_index`), `RemoveField`, `RenameField`, `RenameModel`, `AddIndex`/`RemoveIndex` (with `DESC` columns), `AddConstraint` with `UniqueConstraint`, `unique=True`, `ForeignKey` (created and added later), each applied and reversed | Verified | `tests/live_smoke.py` (`check_schema`, migrations `0004`, `0005`), `tests/test_schema.py` |
+| Migrations | A default that Django adds only to fill existing rows of a `NOT NULL` column stays on the column (CUBRID has no `DROP DEFAULT`); ORM inserts always send values | Limitation | `tests/test_schema.py` |
+| Migrations | Partial (`condition=`) and expression indexes, check constraints, table and column comments | Not supported (feature flags off) | — |
+| Relations | `ForeignKey` joins, `select_related`, reverse accessors; the database creates an index for each foreign key | Verified | `check_schema` |
+| Relations | `ManyToManyField`, `OneToOneField` | Not verified | — |
 | Fields | `BigAutoField`, `CharField`, `IntegerField` | Verified | `smoke_app.Item` |
 | Fields | `DateField`, `DateTimeField`, `TimeField` | Verified | `smoke_app.Event` |
 | Fields | `BooleanField` (filters compare with `= True`/`= False`), `SmallIntegerField`, `BigIntegerField`, `TextField`, `DecimalField`, `FloatField`, `SlugField`, `FilePathField` | Verified, including `NULL` and range limits | `smoke_app.Typed`, `check_field_types` |
@@ -52,7 +56,6 @@ Status values:
 | Fields | Duration arithmetic in queries (`F('a') + timedelta(...)`) | Not verified | — |
 | Fields | `AutoField`, `SmallAutoField` | Declared | `DatabaseWrapper.data_types` | `DatabaseWrapper.data_types`; round-trip tests in #20 |
 | Fields | `JSONField` | Not supported (`supports_json_field = False`) | — |
-| Fields | Foreign keys and other relations | Not supported | #21 |
 | Queries | `create`, `get`, `filter(pk=…)`, `update`, `delete`, `exists` | Verified | `tests/live_smoke.py` |
 | Queries | `gt`, `gte`, `lt`, `lte`, `in` lookups | Verified | `tests/live_smoke.py` (`check_lookups`), `tests/test_lookups.py` |
 | Queries | `iexact`, `contains`, `icontains`, `startswith`, `istartswith`, `endswith`, `iendswith`, with values or expressions on the right; `%`, `_` and `\` in values match literally | Verified | `tests/live_smoke.py` (`check_lookups`), `tests/test_lookups.py` |
@@ -70,10 +73,13 @@ Status values:
 | Time zones | Database time zone support | Not supported (`supports_timezones = False`) | — |
 | Accounts | Unmanaged model read through a synonym by a `SELECT`-only account; `UPDATE` denied | Verified | `tests/live_smoke.py` |
 | Introspection | `get_table_list` (`table_names()`) | Verified | `tests/live_smoke.py` |
-| Introspection | Columns, keys, constraints, relations, `inspectdb` | Not supported | #21 |
+| Introspection | `get_table_description`, `get_sequences`, `get_relations`, `get_constraints`, `get_primary_key_column`; collations reported only when they differ from the database default | Verified | `check_schema`, `tests/test_schema.py` |
+| Introspection | `inspectdb` (auto fields, `CharField` lengths, `ForeignKey`, `unique_together`) | Verified on the smoke schema | `check_schema` |
+| Introspection | Only the connected user's own tables are introspected, also for `DBA`, which sees every owner's tables in the catalog | Verified | `check_owner_isolation` |
 | Management | `manage.py test` with a pre-created, empty `TEST.NAME` database; `--keepdb`; teardown drops only Django's tables | Verified with `TransactionTestCase` and `TestCase` | `tests/live_test_runner.py`, `tests/test_creation.py` |
 | Management | `manage.py test --parallel` | Not supported (databases can't be cloned) | — |
-| Management | `flush` command and `TransactionTestCase` table flushing (`DELETE FROM` per table) | Verified | `tests/live_test_runner.py` |
+| Management | `flush` command and `TransactionTestCase` table flushing, with rows in tables that reference each other or themselves (referencing tables emptied first; nullable self or cyclic keys set to `NULL`) | Verified | `tests/live_test_runner.py`, `check_flush`, `FlushOrderTests` |
+| Management | Flushing tables that form a cycle of `NOT NULL` foreign keys | Not supported (CUBRID can't defer foreign key checks) | — |
 | Management | `manage.py dbshell` | Not supported | #22 |
 | Upstream | Django's own test suite | Not run | #24 |
 

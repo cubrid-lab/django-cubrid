@@ -95,9 +95,9 @@ second account with `SELECT` grants can read an unmanaged model and cannot updat
 its rows. The smoke test creates Django's migration tracking table.
 `CUBRID_HOST` and `CUBRID_PORT` default to `localhost` and `33000`.
 
-The current scope is simple single-table models and basic lookups. Broader
-Django migration operations, relation handling, and `inspectdb` are future
-compatibility work. [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)
+The backend covers single-table models, foreign keys, common migration
+operations, introspection and `inspectdb`; many-to-many relations and some
+index and constraint kinds are not verified yet. [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)
 lists what is verified, declared or unsupported, and [ROADMAP.md](ROADMAP.md)
 gives the planned order and the first-release gate.
 

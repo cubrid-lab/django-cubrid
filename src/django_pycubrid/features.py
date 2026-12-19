@@ -7,7 +7,14 @@ class DatabaseFeatures(BaseDatabaseFeatures):
     supports_transactions = True
     supports_sequence_reset = False
     can_introspect_default = False
-    can_introspect_foreign_keys = False
+    can_introspect_foreign_keys = True
+    # CUBRID creates an index for each foreign key constraint.
+    indexes_foreign_keys = True
+    # DDL statements take no parameters, so defaults are written as literals.
+    requires_literal_defaults = True
+    # Filtered and function-based indexes exist in CUBRID but aren't verified yet.
+    supports_partial_indexes = False
+    supports_expression_indexes = False
     # CUBRID 11.4 supports SAVEPOINT and ROLLBACK TO SAVEPOINT but not RELEASE SAVEPOINT,
     # so savepoints stay open until the transaction ends.
     uses_savepoints = True

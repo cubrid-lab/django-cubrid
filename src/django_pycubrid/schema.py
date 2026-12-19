@@ -8,7 +8,21 @@ from django.db.models import Field, Model
 
 
 class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
-    sql_delete_table = "DROP TABLE %(table)s"
+    # CUBRID 11.4 DDL, checked against the server:
+    # - DROP TABLE takes CASCADE CONSTRAINTS (not CASCADE) to drop referencing keys.
+    # - DROP COLUMN takes no CASCADE.
+    # - MODIFY <column> <type> keeps the column's nullability and default;
+    #   "MODIFY ... NULL" is rejected when the column is already nullable, so the type
+    #   change and the nullability change stay separate statements, as Django issues them.
+    # - DROP INDEX needs the table name.
+    # - There is no DROP DEFAULT, and SET DEFAULT NULL is rejected on NOT NULL columns.
+    sql_delete_table = "DROP TABLE %(table)s CASCADE CONSTRAINTS"
+    sql_delete_column = "ALTER TABLE %(table)s DROP COLUMN %(column)s"
+    sql_alter_column_type = "MODIFY %(column)s %(type)s%(collation)s"
+    sql_alter_column_null = "MODIFY %(column)s %(type)s NULL"
+    sql_alter_column_not_null = "MODIFY %(column)s %(type)s NOT NULL"
+    sql_alter_column_no_default_null = "ALTER COLUMN %(column)s SET DEFAULT NULL"
+    sql_delete_index = "DROP INDEX %(name)s ON %(table)s"
 
     def column_sql(
         self, model: type[Model], field: Field[Any, Any], include_default: bool = False
@@ -23,4 +37,37 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
             return "NULL"
         if isinstance(value, (int, float)):
             return str(int(value) if isinstance(value, bool) else value)
+        if isinstance(value, (bytes, bytearray, memoryview)):
+            return "X'" + bytes(value).hex() + "'"
         return "'" + str(value).replace("'", "''") + "'"
+
+    def prepare_default(self, value: Any) -> str:
+        # DatabaseFeatures.requires_literal_defaults: CUBRID DDL takes no parameters.
+        return self.quote_value(value)
+
+    def _alter_column_default_sql(
+        self,
+        model: type[Model],
+        old_field: Field[Any, Any] | None,
+        new_field: Field[Any, Any],
+        drop: bool = False,
+    ) -> tuple[str, list[Any]]:
+        if drop and not new_field.null:
+            # CUBRID can't remove a default from a NOT NULL column. Django only sets one
+            # temporarily to fill existing rows (it sends every value explicitly on
+            # insert), so leave that default in place by setting it again.
+            return self._alter_column_default_sql(model, old_field, new_field, drop=False)
+        # django-stubs 5.2.9 doesn't declare the schema editor's private hooks.
+        sql: tuple[str, list[Any]] = super()._alter_column_default_sql(  # type: ignore[misc]
+            model, old_field, new_field, drop
+        )
+        return sql
+
+    def _field_should_be_indexed(self, model: type[Model], field: Field[Any, Any]) -> bool:
+        if not super()._field_should_be_indexed(model, field):  # type: ignore[misc]
+            return False
+        # CUBRID creates an index for every foreign key constraint, so a separate index
+        # is only needed when the constraint itself isn't created.
+        if field.get_internal_type() == "ForeignKey" and field.db_constraint:  # type: ignore[attr-defined]
+            return False
+        return True

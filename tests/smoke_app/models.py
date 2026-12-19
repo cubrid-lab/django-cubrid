@@ -36,3 +36,28 @@ class Typed(models.Model):
     address = models.GenericIPAddressField(null=True)
     slug = models.SlugField(null=True)
     path = models.FilePathField(null=True)
+
+
+class Writer(models.Model):
+    # Created as Author in 0004 and renamed in 0005.
+    name = models.CharField(max_length=120)
+    email = models.CharField(max_length=100, unique=True)
+
+
+class Book(models.Model):
+    headline = models.CharField(max_length=100)
+    author = models.ForeignKey(Writer, models.CASCADE)
+    editor = models.ForeignKey(Writer, models.SET_NULL, null=True, related_name="edited_books")
+    pages = models.BigIntegerField(default=0)
+    isbn = models.CharField(max_length=20, default="")
+
+    class Meta:
+        indexes = [models.Index(fields=["headline", "-pages"], name="book_headline_idx")]
+        constraints = [
+            models.UniqueConstraint(fields=["author", "headline"], name="book_author_headline_uniq")
+        ]
+
+
+class Category(models.Model):
+    name = models.CharField(max_length=50)
+    parent = models.ForeignKey("self", models.CASCADE, null=True)
