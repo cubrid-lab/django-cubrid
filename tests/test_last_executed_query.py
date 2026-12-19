@@ -120,17 +120,33 @@ class ExecutedStatementTests(TestCase):
     checks.
     """
 
+    def setUp(self):
+        self.ops = connections["default"].ops
+
     def test_reports_the_statement_the_cursor_executed(self):
         cursor = Cursor(Mock())
         cursor.execute("/* My comment */ SELECT %s", [1])
-        ops = connections["default"].ops
         self.assertEqual(
-            ops.last_executed_query(cursor, "SELECT %s", [1]), "/* My comment */ SELECT 1"
+            self.ops.last_executed_query(cursor, "SELECT %s", [1]), "/* My comment */ SELECT 1"
         )
         cursor.execute("SELECT '100%'")
-        self.assertEqual(ops.last_executed_query(cursor, "SELECT 2", None), "SELECT '100%'")
+        self.assertEqual(self.ops.last_executed_query(cursor, "SELECT 2", None), "SELECT '100%'")
 
     def test_without_an_executed_statement_the_arguments_are_used(self):
         cursor = Cursor(Mock())
-        ops = connections["default"].ops
-        self.assertEqual(ops.last_executed_query(cursor, "SELECT %s", [2]), "SELECT 2")
+        self.assertEqual(self.ops.last_executed_query(cursor, "SELECT %s", [2]), "SELECT 2")
+
+    def test_a_statement_is_reported_once(self):
+        # A wrapper can stop a later execute() before it reaches the cursor; Django
+        # still reports that call, which must not show the earlier statement.
+        cursor = Cursor(Mock())
+        cursor.execute("SELECT %s", [1])
+        self.assertEqual(self.ops.last_executed_query(cursor, "SELECT %s", [1]), "SELECT 1")
+        self.assertEqual(self.ops.last_executed_query(cursor, "SELECT %s", [2]), "SELECT 2")
+
+    def test_parameters_changed_after_execute_are_not_reported(self):
+        cursor = Cursor(Mock())
+        params = [1]
+        cursor.execute("SELECT %s", params)
+        params[0] = 2
+        self.assertEqual(self.ops.last_executed_query(cursor, "SELECT %s", params), "SELECT 1")

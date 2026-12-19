@@ -201,10 +201,12 @@ class DatabaseOperations(BaseDatabaseOperations):
         # Used for connection.queries and the django.db.backends log; the statement
         # itself is always executed with parameters. Falls back to the base form
         # ("QUERY = ... - PARAMS = ...") for executemany() parameter lists and anything
-        # whose placeholders don't line up with the parameters. The statement the
-        # cursor actually executed wins over ``sql``, which Django captures before
-        # execute wrappers run (connection.execute_wrapper()).
-        executed = getattr(cursor, "last_statement", None)
+        # whose placeholders don't line up with the parameters. For an execute() that
+        # reached the backend's cursor, the statement it received wins over ``sql``,
+        # which Django captures before execute wrappers (connection.execute_wrapper())
+        # run; see base.Cursor.take_last_statement().
+        take_last_statement = getattr(cursor, "take_last_statement", None)
+        executed = take_last_statement() if callable(take_last_statement) else None
         if executed is not None:
             sql, params = executed
         if params is None:

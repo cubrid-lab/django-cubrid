@@ -30,17 +30,17 @@ def convert_placeholders(sql: str) -> str:
 
 
 class Cursor:
-    # The SQL and parameters last passed to execute(), after any execute wrappers
-    # (connection.execute_wrapper()) changed them. Django passes
-    # DatabaseOperations.last_executed_query() the statement as it was before the
-    # wrappers ran, so that method reports this one instead.
-    last_statement: tuple[str, Sequence[Any] | Mapping[str, Any] | None] | None = None
-
     def __init__(self, cursor: DriverCursor) -> None:
         self.cursor = cursor
+        # The SQL and parameters the last execute() received, after any execute
+        # wrappers (connection.execute_wrapper()) changed them; see
+        # take_last_statement().
+        self._last_statement: tuple[str, Any] | None = None
 
     def execute(self, sql: str, params: Sequence[Any] | Mapping[str, Any] | None = None) -> Cursor:
-        self.last_statement = (sql, params)
+        # A copy of a list, so a wrapper that changes it afterwards doesn't change
+        # what is reported.
+        self._last_statement = (sql, list(params) if isinstance(params, list) else params)
         if params is None:
             self.cursor.execute(sql)
         else:
@@ -49,8 +49,19 @@ class Cursor:
             self.cursor.execute(convert_placeholders(sql), params)
         return self
 
+    def take_last_statement(self) -> tuple[str, Any] | None:
+        """Return and forget the statement that the last execute() received.
+
+        For DatabaseOperations.last_executed_query(): Django's debug cursor passes it
+        the SQL as it was before execute wrappers ran, and calls it once after each
+        execute(), also when a wrapper stopped the call before it reached this
+        cursor. Forgetting the statement once it is reported means such a call is
+        reported with its own SQL, never with the previous statement's.
+        """
+        statement, self._last_statement = self._last_statement, None
+        return statement
+
     def executemany(self, sql: str, param_list: Sequence[Sequence[Any]]) -> Cursor:
-        self.last_statement = (sql, param_list)
         self.cursor.executemany(convert_placeholders(sql), param_list)
         return self
 
