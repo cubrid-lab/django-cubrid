@@ -15,6 +15,7 @@ if not settings.configured:
 
 import pycubrid
 from django.core.exceptions import ImproperlyConfigured
+from django.test.utils import override_settings
 from django.db.utils import ConnectionHandler
 
 from django_pycubrid.base import DatabaseWrapper
@@ -305,6 +306,25 @@ class DestroyTests(TestCase):
                 self.assertIn("Left 1 tables in 'app_test'", message)
                 self.assertIn(f"({TEST_MARKER_TABLE})", message)
                 self.assertNotIn("--keepdb can reuse it", message)
+
+    def test_a_cache_table_named_like_the_marker_is_dropped_only_as_the_marker(self):
+        caches = {
+            "default": {
+                "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+                "LOCATION": TEST_MARKER_TABLE,
+            }
+        }
+        for marker, dropped in (({}, True), ({"marker_rows": 1}, False)):
+            with self.subTest(**marker), override_settings(CACHES=caches):
+                wrapper = self.prepared_wrapper()
+                tables = ["django_migrations", TEST_MARKER_TABLE]
+                driver, cursor = fake_driver(tables, [TEST_MARKER_TABLE], **marker)
+                with patch.object(pycubrid, "connect", return_value=driver):
+                    wrapper.creation._destroy_test_db("app_test", verbosity=0)
+                names = '"django_migrations"' + (f', "{TEST_MARKER_TABLE}"' if dropped else "")
+                self.assertEqual(
+                    changes(cursor), [f"DROP TABLE IF EXISTS {names} CASCADE CONSTRAINTS"]
+                )
 
     def test_a_view_named_like_the_marker_is_never_dropped(self):
         wrapper = self.prepared_wrapper()

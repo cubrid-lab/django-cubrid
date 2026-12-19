@@ -146,6 +146,9 @@ class DatabaseCreation(BaseDatabaseCreation):
             }
             created.add("django_migrations")
             created.update(name.lower() for name in _cache_tables())
+            # The marker's name is left to the check below, even if a model or a cache
+            # uses it.
+            created.discard(TEST_MARKER_TABLE)
             to_drop = sorted(name for name in existing if name.lower() in created)
             # The marker goes with the last table of any owner: a database that tables
             # Django didn't create keep non-empty stays recognisable to --keepdb. A
