@@ -9,6 +9,8 @@ import os
 from django.db import connection
 from django.test import TestCase, TransactionTestCase
 
+from django_pycubrid.creation import TEST_MARKER_TABLE
+
 from .models import Book, Category, Item, Writer
 
 
@@ -21,6 +23,9 @@ class TestDatabaseTests(TransactionTestCase):
     def test_tables_are_flushed_between_tests(self):
         self.assertEqual(Item.objects.count(), 0)
         Item.objects.create(name="also created in a test", count=2)
+
+    def test_the_test_database_is_marked(self):
+        self.assertIn(TEST_MARKER_TABLE, connection.introspection.table_names())
 
 
 class RelatedRowsFlushTests(TransactionTestCase):
@@ -35,6 +40,45 @@ class RelatedRowsFlushTests(TransactionTestCase):
     def test_2_tables_are_empty(self):
         for model in (Writer, Book, Category):
             self.assertFalse(model.objects.exists(), model)
+
+
+class CascadeFlushTests(TransactionTestCase):
+    """With available_apps, the flush also empties tables outside the apps that hold
+    rows referencing the apps' tables (allow_cascade), here two raw tables in a chain."""
+
+    available_apps = ["smoke_app"]
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "CREATE TABLE runner_cascade_note (id INT PRIMARY KEY, writer_id BIGINT "
+                f"NOT NULL REFERENCES {Writer._meta.db_table} (id))"
+            )
+            cursor.execute(
+                "CREATE TABLE runner_cascade_tag (id INT PRIMARY KEY, note_id INT "
+                "NOT NULL REFERENCES runner_cascade_note (id))"
+            )
+
+    @classmethod
+    def tearDownClass(cls):
+        with connection.cursor() as cursor:
+            cursor.execute("DROP TABLE IF EXISTS runner_cascade_tag, runner_cascade_note")
+        super().tearDownClass()
+
+    def test_1_creates_referencing_rows(self):
+        writer = Writer.objects.create(name="Cascade", email="cascade@example.com")
+        with connection.cursor() as cursor:
+            cursor.execute("INSERT INTO runner_cascade_note VALUES (1, %s)", [writer.pk])
+            cursor.execute("INSERT INTO runner_cascade_tag VALUES (1, 1)")
+
+    def test_2_referencing_tables_are_empty(self):
+        self.assertFalse(Writer.objects.exists())
+        with connection.cursor() as cursor:
+            for table in ("runner_cascade_note", "runner_cascade_tag"):
+                cursor.execute(f"SELECT COUNT(*) FROM {table}")
+                self.assertEqual(cursor.fetchone(), (0,), table)
 
 
 class RolledBackTests(TestCase):

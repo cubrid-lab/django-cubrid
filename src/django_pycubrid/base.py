@@ -9,7 +9,6 @@ from typing import Any
 from django.core.exceptions import ImproperlyConfigured
 from django.db import NotSupportedError
 from django.db.backends.base.base import BaseDatabaseWrapper
-from django.db.backends.base.validation import BaseDatabaseValidation
 from pycubrid.connection import Connection as DriverConnection
 from pycubrid.cursor import Cursor as DriverCursor
 
@@ -18,16 +17,14 @@ from .client import DatabaseClient
 from .creation import DatabaseCreation
 from .features import DatabaseFeatures
 from .introspection import DatabaseIntrospection
-from .operations import DatabaseOperations
+from .operations import PARAMETER_TOKEN, DatabaseOperations
 from .schema import DatabaseSchemaEditor
-
-
-_PARAMETER_TOKEN = re.compile(r"%%|%s")
+from .validation import DatabaseValidation
 
 
 def convert_placeholders(sql: str) -> str:
     # Django escapes a literal percent as %% when parameters are supplied.
-    return _PARAMETER_TOKEN.sub(lambda match: "%" if match[0] == "%%" else "?", sql)
+    return PARAMETER_TOKEN.sub(lambda match: "%" if match[0] == "%%" else "?", sql)
 
 
 class Cursor:
@@ -60,7 +57,7 @@ class DatabaseWrapper(BaseDatabaseWrapper):
     Database = database
     client_class = DatabaseClient
     creation_class = DatabaseCreation
-    validation_class = BaseDatabaseValidation
+    validation_class = DatabaseValidation
     features_class = DatabaseFeatures
     ops_class = DatabaseOperations
     introspection_class = DatabaseIntrospection
@@ -100,11 +97,12 @@ class DatabaseWrapper(BaseDatabaseWrapper):
     }
     # CUBRID's LIKE is case-sensitive, and backslash is an ordinary character in string
     # literals, so '\\' below is a one-character escape. Case-insensitive lookups compare
-    # UPPER() of both sides (see DatabaseOperations.lookup_cast). REGEXP is
-    # case-insensitive unless BINARY is given.
+    # UPPER() of both sides (see DatabaseOperations.lookup_cast). iexact is an equality
+    # test, as on PostgreSQL and Oracle, so wildcards in a value or in another column
+    # never act as patterns. REGEXP is case-insensitive unless BINARY is given.
     operators = {
         "exact": "= %s",
-        "iexact": "LIKE UPPER(%s) ESCAPE '\\'",
+        "iexact": "= UPPER(%s)",
         "contains": "LIKE %s ESCAPE '\\'",
         "icontains": "LIKE UPPER(%s) ESCAPE '\\'",
         "regex": "REGEXP BINARY %s",

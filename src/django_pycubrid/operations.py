@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import math
+import re
+import sys
 import uuid
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
+from decimal import ROUND_HALF_EVEN, Decimal
 from typing import TYPE_CHECKING, Any, cast
 
 from django.conf import settings
@@ -23,6 +27,7 @@ from django.db.models.expressions import (
 from django.db.models.lookups import Exact, Lookup
 from django.db.models.sql.where import WhereNode
 from django.utils import timezone
+from django.utils.encoding import force_str
 
 if TYPE_CHECKING:
     from .introspection import DatabaseIntrospection
@@ -45,6 +50,111 @@ _DATETIME_FORMATS = {
     "minute": "%Y-%m-%d %H:%i:00",
     "second": "%Y-%m-%d %H:%i:%s",
 }
+# Django's SQL placeholders, before base.convert_placeholders turns them into "?".
+PARAMETER_TOKEN = re.compile(r"%%|%s")
+# A subnormal double is shown as an exact product of two normal doubles, as pycubrid
+# sends it: CUBRID rejects subnormal literals.
+_SUBNORMAL_SHIFT = 600
+_SUBNORMAL_UNSCALE = repr(math.ldexp(1.0, -_SUBNORMAL_SHIFT))
+
+
+def _float_literal(value: float) -> str:
+    # pycubrid 1.18's forms: -0.0e0 keeps the sign of negative zero (a plain -0.0 is
+    # NUMERIC and loses it), and a subnormal becomes (normal * 2**-600).
+    magnitude = math.fabs(value)
+    if magnitude == 0.0:
+        return "-0.0e0" if math.copysign(1.0, value) < 0 else "0.0"
+    if magnitude < sys.float_info.min:
+        return f"({float.__repr__(math.ldexp(value, _SUBNORMAL_SHIFT))} * {_SUBNORMAL_UNSCALE})"
+    return float.__repr__(value)
+
+
+def _decimal_literal(value: Decimal) -> str:
+    # Fixed-point digits, as pycubrid sends them. A value CUBRID can't take as a
+    # NUMERIC literal (over 38 digits, or not finite) keeps its compact str() form,
+    # so a huge exponent is never expanded.
+    if not value.is_finite():
+        return str(value)
+    _, digits, exponent = value.as_tuple()
+    assert isinstance(exponent, int)
+    if exponent >= 0:
+        precision = len(digits) + exponent if value else 1
+    else:
+        precision = max(len(digits), -exponent)
+    return str(value) if precision > 38 else format(value, "f")
+
+
+def sql_literal(value: Any) -> str:
+    """Render a query parameter as a CUBRID literal, for display only.
+
+    pycubrid binds parameters by writing them into the SQL text on the client; these
+    literals follow the same forms. Strings double their quotes: with CUBRID's default
+    ``no_backslash_escapes=yes`` a backslash is an ordinary character in a literal.
+    DATETIME keeps milliseconds and TIME whole seconds, as the server stores them.
+    """
+    if value is None:
+        return "NULL"
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, float):
+        return _float_literal(value)
+    if isinstance(value, int):
+        return str(int(value))
+    if isinstance(value, Decimal):
+        return _decimal_literal(value)
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return "X'" + bytes(value).hex() + "'"
+    if isinstance(value, datetime):
+        text = (
+            f"{value.year:04d}-{value.month:02d}-{value.day:02d} "
+            f"{value.hour:02d}:{value.minute:02d}:{value.second:02d}."
+            f"{value.microsecond // 1000:03d}"
+        )
+        offset = value.utcoffset()
+        if offset is None:
+            return f"DATETIME'{text}'"
+        sign = "-" if offset.days < 0 else "+"
+        minutes = abs(int(offset.total_seconds())) // 60
+        return f"DATETIMETZ'{text} {sign}{minutes // 60:02d}:{minutes % 60:02d}'"
+    if isinstance(value, date):
+        return f"DATE'{value.year:04d}-{value.month:02d}-{value.day:02d}'"
+    if isinstance(value, time):
+        return f"TIME'{value.hour:02d}:{value.minute:02d}:{value.second:02d}'"
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+# Subtracting two values of the same temporal type returns an integer in this unit:
+# milliseconds for DATETIME, days for DATE, seconds for TIME. DurationField holds
+# microseconds, so subtract_temporals() multiplies by these factors.
+_TEMPORAL_UNITS = {
+    "DateTimeField": ("DATETIME", 1000),
+    "DateField": ("DATE", 86_400_000_000),
+    "TimeField": ("TIME", 1_000_000),
+}
+
+
+class DurationSQL(str):
+    """SQL of a DurationField operand (BIGINT microseconds) in a duration expression.
+
+    format_for_duration_arithmetic() returns the operand's SQL unchanged but marked
+    with this type, so combine_duration_expression() can tell which side holds the
+    duration.
+    """
+
+
+class TemporalSQL(str):
+    """SQL of the other operand of a duration expression, marked with its field type.
+
+    The backend's compiler (django_pycubrid.compiler) adds the mark; without it the
+    operand is treated as a DATETIME.
+    """
+
+    internal_type: str | None
+
+    def __new__(cls, sql: str, internal_type: str | None) -> TemporalSQL:
+        obj = super().__new__(cls, sql)
+        obj.internal_type = internal_type
+        return obj
 
 
 def lookup_as_cubrid(
@@ -78,12 +188,49 @@ setattr(Lookup, "as_cubrid", lookup_as_cubrid)
 
 
 class DatabaseOperations(BaseDatabaseOperations):
+    compiler_module = "django_pycubrid.compiler"
+
     def lookup_cast(self, lookup_type: str, internal_type: str | None = None) -> str:
         # Case-insensitive pattern lookups compare UPPER() of both sides; the right-hand
         # side gets UPPER() from DatabaseWrapper.operators and pattern_ops.
         if lookup_type in ("iexact", "icontains", "istartswith", "iendswith"):
             return "UPPER(%s)"
         return "%s"
+
+    def last_executed_query(self, cursor: Any, sql: str, params: Any) -> str:
+        # Used for connection.queries and the django.db.backends log; the statement
+        # itself is always executed with parameters. Falls back to the base form
+        # ("QUERY = ... - PARAMS = ...") for executemany() parameter lists and anything
+        # whose placeholders don't line up with the parameters.
+        if params is None:
+            return sql
+        if isinstance(params, (list, tuple)) and not any(
+            isinstance(param, (list, tuple)) for param in params
+        ):
+            literals = iter(params)
+
+            def render(match: re.Match[str]) -> str:
+                if match[0] == "%%":
+                    return "%"
+                literal = sql_literal(next(literals))
+                # A negative number right after a "-" would form "--", a line
+                # comment; pycubrid inserts a space there at execution, and so
+                # does this. No rendered literal ends with "-".
+                if literal.startswith("-") and sql[match.start() - 1 : match.start()] == "-":
+                    return " " + literal
+                return literal
+
+            count = sum(token == "%s" for token in PARAMETER_TOKEN.findall(sql))
+            if count == len(params):
+                return PARAMETER_TOKEN.sub(render, sql)
+        result: str = super().last_executed_query(cursor, sql, params)
+        return result
+
+    def prep_for_iexact_query(self, x: str) -> str:
+        # iexact compiles to "UPPER(column) = UPPER(%s)" (DatabaseWrapper.operators),
+        # so the value is compared as it is, without LIKE escaping. The base class
+        # aliases this to prep_for_like_query; like it, bind the value as a string.
+        return force_str(x)
 
     def quote_name(self, name: str) -> str:
         if name.startswith('"') and name.endswith('"'):
@@ -104,6 +251,20 @@ class DatabaseOperations(BaseDatabaseOperations):
             return timezone.make_naive(value, self.connection.timezone)
         return value
 
+    # pycubrid renders a date or time parameter as a typed DATE'...' or TIME'...'
+    # literal, so it keeps its type in expressions such as COALESCE(MIN(col), %s); the
+    # base class's ISO strings would be VARCHAR. django-stubs 5.2.9 declares
+    # ``-> str | None`` for both methods.
+    def adapt_datefield_value(self, value: date | None) -> date | None:  # type: ignore[override]
+        return value
+
+    def adapt_timefield_value(  # type: ignore[override]
+        self, value: datetime | time | None
+    ) -> datetime | time | None:
+        if value is not None and timezone.is_aware(value):
+            raise ValueError("Django does not support timezone-aware times.")
+        return value
+
     def sql_flush(
         self,
         style: Any,
@@ -117,8 +278,13 @@ class DatabaseOperations(BaseDatabaseOperations):
         # CUBRID checks foreign keys on every statement and can't defer them, so rows
         # are deleted from referencing tables first. Nullable keys that point back
         # into a cycle (or at their own table) are set to NULL before the deletes.
+        # With allow_cascade (TransactionTestCase.available_apps, or call_command("flush", allow_cascade=True)),
+        # tables outside the set whose rows reference it are emptied too, as CASCADE
+        # does on other backends.
         tables = list(tables)
         introspection = cast("DatabaseIntrospection", self.connection.introspection)
+        if allow_cascade and tables:
+            tables += cascade_tables(tables, introspection._foreign_key_edges())
         keys = introspection._flush_foreign_keys(tables)
         order, to_clear = flush_order(tables, keys)
         update, set_, delete, from_ = (
@@ -165,6 +331,66 @@ class DatabaseOperations(BaseDatabaseOperations):
         self, value: str | None, expression: Expression, connection: BaseDatabaseWrapper
     ) -> uuid.UUID | None:
         return None if value is None else uuid.UUID(value)
+
+    # CUBRID returns a DECIMAL when a duration is multiplied or divided by a decimal or a
+    # float, which timedelta() doesn't accept.
+    def convert_durationfield_value(
+        self,
+        value: int | float | Decimal | None,
+        expression: Expression,
+        connection: BaseDatabaseWrapper,
+    ) -> timedelta | None:
+        if value is None:
+            return None
+        if isinstance(value, int):
+            return timedelta(microseconds=value)
+        if isinstance(value, Decimal):
+            # Rounded to whole microseconds directly: going through float would lose
+            # precision past 2**53 microseconds (about 285 years). Half to even, as
+            # timedelta rounds a float.
+            return timedelta(microseconds=int(value.to_integral_value(ROUND_HALF_EVEN)))
+        return timedelta(microseconds=float(value))
+
+    # Duration arithmetic. DurationField is stored as BIGINT microseconds
+    # (DatabaseFeatures.has_native_duration_field is False). CUBRID adds an integer to a
+    # DATETIME as milliseconds and to a TIME as seconds, and subtracting two DATETIME,
+    # DATE or TIME values gives milliseconds, days or seconds (see _TEMPORAL_UNITS).
+
+    def format_for_duration_arithmetic(self, sql: str) -> str:
+        return DurationSQL(sql)
+
+    def combine_duration_expression(self, connector: str, sub_expressions: list[str]) -> str:
+        lhs, rhs = sub_expressions
+        if connector in ("+", "-") and isinstance(lhs, DurationSQL) != isinstance(rhs, DurationSQL):
+            other = rhs if isinstance(lhs, DurationSQL) else lhs
+            internal_type = other.internal_type if isinstance(other, TemporalSQL) else None
+            if internal_type in (None, "DateTimeField", "DateField", "TimeField"):
+                # A date plus a duration is a datetime, as in Django's other backends.
+                cast, unit = (
+                    ("TIME", 1_000_000) if internal_type == "TimeField" else ("DATETIME", 1000)
+                )
+                lhs, rhs = (
+                    f"({side}) DIV {unit}"
+                    if isinstance(side, DurationSQL)
+                    else f"CAST({side} AS {cast})"
+                    for side in (lhs, rhs)
+                )
+        return self.combine_expression(connector, [lhs, rhs])
+
+    # django-stubs 5.2.9 types the arguments as ``Any``.
+    def subtract_temporals(
+        self, internal_type: str, lhs: tuple[str, Any], rhs: tuple[str, Any]
+    ) -> tuple[str, tuple[Any, ...]]:
+        if internal_type not in _TEMPORAL_UNITS:
+            return super().subtract_temporals(internal_type, lhs, rhs)
+        (lhs_sql, lhs_params), (rhs_sql, rhs_params) = lhs, rhs
+        # CAST makes CURRENT_TIMESTAMP (Now(), a TIMESTAMP with whole seconds) and
+        # parameters subtract in the field's own unit.
+        cast, factor = _TEMPORAL_UNITS[internal_type]
+        return (
+            f"((CAST({lhs_sql} AS {cast}) - CAST({rhs_sql} AS {cast})) * {factor})",
+            (*lhs_params, *rhs_params),
+        )
 
     def convert_booleanfield_value(
         self, value: Any, expression: Expression, connection: BaseDatabaseWrapper
@@ -254,6 +480,25 @@ class DatabaseOperations(BaseDatabaseOperations):
                 target,
             )
         return sql, params
+
+
+def cascade_tables(tables: Sequence[str], edges: Sequence[tuple[str, str]]) -> list[str]:
+    """Tables outside ``tables`` that reference them, directly or through each other.
+
+    ``edges`` holds (referencing table, referenced table) pairs in the catalog's lower
+    case. Returns the extra tables by name, in catalog spelling.
+    """
+    reached = {table.lower() for table in tables}
+    extra: set[str] = set()
+    pending = list(reached)
+    while pending:
+        target = pending.pop()
+        for table, referenced in edges:
+            if referenced == target and table not in reached:
+                reached.add(table)
+                extra.add(table)
+                pending.append(table)
+    return sorted(extra)
 
 
 def flush_order(

@@ -37,7 +37,7 @@ class ValueLookupTests(TestCase):
     def test_pattern_lookups_bind_escaped_values(self):
         cases = {
             "exact": (f"{COLUMN} = %s", "a%_\\b"),
-            "iexact": (f"UPPER({COLUMN}) LIKE UPPER(%s) ESCAPE '\\'", "a\\%\\_\\\\b"),
+            "iexact": (f"UPPER({COLUMN}) = UPPER(%s)", "a%_\\b"),
             "contains": (f"{COLUMN} LIKE %s ESCAPE '\\'", "%a\\%\\_\\\\b%"),
             "icontains": (f"UPPER({COLUMN}) LIKE UPPER(%s) ESCAPE '\\'", "%a\\%\\_\\\\b%"),
             "startswith": (f"{COLUMN} LIKE %s ESCAPE '\\'", "a\\%\\_\\\\b%"),
@@ -89,6 +89,14 @@ class ExpressionLookupTests(TestCase):
                 self.assertEqual(sql, expected_sql)
                 self.assertEqual(params, ["a_"])
 
+    def test_iexact_with_an_expression_is_an_equality_test(self):
+        # Wildcards in the other column must not act as patterns, so iexact compares
+        # with = instead of LIKE and needs no escaping.
+        queryset = Entry.objects.filter(name__iexact=F("name"))
+        self.assertEqual(where_sql(queryset), (f"UPPER({COLUMN}) = UPPER(({COLUMN}))", []))
+        queryset = Entry.objects.filter(name__iexact=Value("a_%", output_field=CharField()))
+        self.assertEqual(where_sql(queryset), (f"UPPER({COLUMN}) = UPPER(%s)", ["a_%"]))
+
     def test_every_pattern_lookup_has_an_operator(self):
         wrapper = connections["default"]
         for lookup in wrapper.pattern_ops:
@@ -127,3 +135,10 @@ class ExistsComparisonTests(TestCase):
     def test_plain_lookups_are_not_wrapped(self):
         sql, params = where_sql(Entry.objects.filter(count__lt=F("count")))
         self.assertEqual(sql, '"lookup_sql_entry"."count" < ("lookup_sql_entry"."count")')
+
+
+class IExactValueTests(TestCase):
+    def test_iexact_values_are_bound_as_unescaped_strings(self):
+        ops = connections["default"].ops
+        self.assertEqual(ops.prep_for_iexact_query("a_%\\b"), "a_%\\b")
+        self.assertEqual(ops.prep_for_iexact_query(5), "5")

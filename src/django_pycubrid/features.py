@@ -1,4 +1,5 @@
 from django.db.backends.base.features import BaseDatabaseFeatures
+from django.db.utils import InterfaceError
 
 
 class DatabaseFeatures(BaseDatabaseFeatures):
@@ -8,6 +9,8 @@ class DatabaseFeatures(BaseDatabaseFeatures):
     supports_sequence_reset = False
     can_introspect_default = False
     can_introspect_foreign_keys = True
+    # CUBRID stores identifiers in lower case; quoted identifiers are case-insensitive.
+    ignores_table_name_case = True
     # CUBRID creates an index for each foreign key constraint.
     indexes_foreign_keys = True
     # DDL statements take no parameters, so defaults are written as literals.
@@ -20,6 +23,14 @@ class DatabaseFeatures(BaseDatabaseFeatures):
     uses_savepoints = True
     can_release_savepoints = False
     supports_default_keyword_in_insert = False
+    # The cursor adapter takes positional %s parameters only; a mapping of named
+    # parameters raises NotSupportedError.
+    supports_paramstyle_pyformat = False
+    # pycubrid raises InterfaceError ("Cursor is closed") for a closed cursor, as
+    # psycopg does. django-stubs 5.2.9 types this attribute as a DatabaseError subclass.
+    closed_cursor_error_class = InterfaceError  # type: ignore[assignment]
+    # SELECT without FROM can't take a WHERE clause; db_root is CUBRID's one-row table.
+    bare_select_suffix = " FROM db_root"
     # CUBRID 11.4 parses CHECK constraints but doesn't enforce them: a row that violates
     # one is stored. Declaring no support makes Django warn instead of pretending.
     supports_column_check_constraints = False
@@ -37,7 +48,9 @@ class DatabaseFeatures(BaseDatabaseFeatures):
     # CASE WHEN, as it does for Oracle; operations.lookup_as_cubrid does the same for
     # conditions compared in a lookup.
     supports_boolean_expr_in_select_clause = False
-    # DurationField is stored as BIGINT microseconds.
+    # DurationField is stored as BIGINT microseconds; DatabaseOperations.subtract_temporals()
+    # returns microseconds for DateTimeField, DateField and TimeField differences.
+    supports_temporal_subtraction = True
     introspected_field_types = {
         **BaseDatabaseFeatures.introspected_field_types,
         "DurationField": "BigIntegerField",
@@ -58,19 +71,7 @@ class DatabaseFeatures(BaseDatabaseFeatures):
         "ordering.tests.OrderingTests.test_order_by_constant_value",
         # CUBRID's string form of DATETIME isn't ISO 8601, so LIKE '2005%' finds nothing.
         "lookup.tests.LookupTests.test_lookup_date_as_str",
-        # These read SQL from connection.queries, and last_executed_query() doesn't
-        # interpolate parameters yet.
-        "lookup.tests.LookupTests.test_in_ignore_none",
-        "lookup.tests.LookupTests.test_in_ignore_none_with_unhashable_items",
-        "lookup.tests.LookupTests.test_lookup_direct_value_rhs_unwrapped",
-        "get_or_create.tests.UpdateOrCreateTests."
-        "test_update_only_defaults_and_pre_save_fields_when_local_fields",
         # A foreign key's index is reported as the foreign key constraint, not as a
         # separate index entry.
         "introspection.tests.IntrospectionTests.test_get_constraints_indexes_orders",
-        # Arithmetic between DateTimeFields, and Coalesce of a Python date or time
-        # with a column, aren't implemented yet.
-        "aggregation.tests.AggregateTestCase.test_aggregation_default_using_duration_from_database",
-        "aggregation.tests.AggregateTestCase.test_aggregation_default_using_date_from_python",
-        "aggregation.tests.AggregateTestCase.test_aggregation_default_using_time_from_python",
     }
