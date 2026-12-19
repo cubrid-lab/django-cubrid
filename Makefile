@@ -1,4 +1,4 @@
-.PHONY: help install test lint format-check format build live-smoke
+.PHONY: help install test test-unittest lint format-check format build live-smoke
 
 # Every target runs through uv and the committed uv.lock; nothing uses the system pip.
 UV ?= uv
@@ -10,7 +10,10 @@ help: ## Show the available targets
 install: ## Create .venv from uv.lock (fails if the lock is stale)
 	$(UV) sync --locked --python $(PYTHON_VERSION)
 
-test: ## Run the offline unit tests (no database or credentials needed)
+test: ## Run the offline unit tests with pytest (no database or credentials needed)
+	$(UV) run --locked pytest tests
+
+test-unittest: ## Run the same offline tests with the standard-library unittest runner
 	$(UV) run --locked python -m unittest discover -s tests
 
 lint: ## Run the Ruff linter on src and tests (never modifies files)

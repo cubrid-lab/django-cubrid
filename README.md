@@ -58,7 +58,7 @@ uv sync --locked --python 3.12    # creates .venv from the lock
 After you change dependencies in `pyproject.toml`, run `uv lock` and commit the
 updated `uv.lock` with the change.
 
-The Makefile wraps the same commands: `make install`, `make test`, `make lint`,
+The Makefile wraps the same commands: `make install`, `make test` (pytest), `make lint`,
 `make format-check`, `make build`, and `make live-smoke` for the live test below. Run `make help` for the list.
 
 Contribution rules, test boundaries and review expectations are in
@@ -67,7 +67,7 @@ Contribution rules, test boundaries and review expectations are in
 ## Validation
 
 ```sh
-uv run --locked python -m unittest discover -s tests
+uv run --locked pytest tests
 CUBRID_DATABASE=testdb CUBRID_PASSWORD='' uv run --locked python tests/live_smoke.py
 ```
 

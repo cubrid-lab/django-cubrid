@@ -20,9 +20,21 @@ where = ["src"]
 
 # Development-only tools (PEP 735); not installed with the package.
 [dependency-groups]
+# The test runner. CI installs this group next to the built wheel.
+test = [
+    "pytest>=8.4,<10",
+]
 dev = [
     "ruff==0.17.7",
+    {include-group = "test"},
 ]
+
+[tool.pytest.ini_options]
+# Offline tests only: tests/live_smoke.py needs a disposable CUBRID database and is run
+# on its own, so it must not match python_files.
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = ["--strict-markers", "--strict-config", "-ra"]
 
 [tool.ruff]
 line-length = 100

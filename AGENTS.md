@@ -21,7 +21,7 @@ follow [CONTRIBUTING.md](CONTRIBUTING.md); everything there applies to agents to
 | `src/django_pycubrid/operations.py` | `DatabaseOperations` (quoting, value adaptation, converters) |
 | `src/django_pycubrid/introspection.py` | `DatabaseIntrospection` |
 | `src/django_pycubrid/schema.py` | `DatabaseSchemaEditor` |
-| `tests/test_backend.py` | Offline unit tests (no database) |
+| `tests/test_backend.py` | Offline unit tests (no database), `unittest.TestCase` classes run by pytest |
 | `tests/live_smoke.py` | Live test against a disposable CUBRID database |
 | `tests/smoke_app/` | Django app and migration used by the live test |
 | `Makefile` | uv-based install, test, build and live-smoke targets |
@@ -32,7 +32,8 @@ follow [CONTRIBUTING.md](CONTRIBUTING.md); everything there applies to agents to
 ```sh
 uv lock --check
 make install       # uv sync --locked --python 3.12
-make test          # offline unit tests
+make test          # offline unit tests (pytest)
+make test-unittest # the same tests with unittest
 make lint          # ruff check src tests
 make format-check  # ruff format --check src tests
 make build         # uv build
