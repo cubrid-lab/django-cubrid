@@ -74,13 +74,6 @@ class DatabaseFeatures(BaseDatabaseFeatures):
         "ordering.tests.OrderingTests.test_order_by_constant_value",
         # CUBRID's string form of DATETIME isn't ISO 8601, so LIKE '2005%' finds nothing.
         "lookup.tests.LookupTests.test_lookup_date_as_str",
-        # These read SQL from connection.queries, and last_executed_query() doesn't
-        # interpolate parameters yet.
-        "lookup.tests.LookupTests.test_in_ignore_none",
-        "lookup.tests.LookupTests.test_in_ignore_none_with_unhashable_items",
-        "lookup.tests.LookupTests.test_lookup_direct_value_rhs_unwrapped",
-        "get_or_create.tests.UpdateOrCreateTests."
-        "test_update_only_defaults_and_pre_save_fields_when_local_fields",
         # A foreign key's index is reported as the foreign key constraint, not as a
         # separate index entry.
         "introspection.tests.IntrospectionTests.test_get_constraints_indexes_orders",

@@ -96,6 +96,47 @@ def check_lookups(Item):
     Item.objects.all().delete()
 
 
+def check_last_executed_query(Item):
+    """Logged SQL shows parameters as literals that the server reads back unchanged."""
+    from datetime import date, datetime, time, timedelta, timezone
+    from decimal import Decimal
+
+    from django.test.utils import CaptureQueriesContext
+
+    values = [
+        None,
+        True,
+        42,
+        -7,
+        1.5,
+        Decimal("12.3400"),
+        "O'Reilly",
+        "back\\slash \\'",
+        "100% _?",
+        b"\x00A\xff",
+        datetime(2024, 1, 2, 3, 4, 5, 678000),
+        datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone(timedelta(hours=9))),
+        date(999, 2, 28),
+        time(23, 59, 1),
+    ]
+    sql = "SELECT " + ", ".join(["%s"] * len(values)) + " FROM db_root"
+    with connection.cursor() as cursor:
+        cursor.execute(sql, values)
+        expected = cursor.fetchone()
+        rendered = connection.ops.last_executed_query(cursor, sql, values)
+        # Run the rendered text itself, without parameters.
+        cursor.execute(rendered)
+        found = cursor.fetchone()
+    assert found == expected, (rendered, found, expected)
+
+    Item.objects.create(name="O'Reilly", count=1)
+    with CaptureQueriesContext(connection) as queries:
+        assert Item.objects.filter(name="O'Reilly", count__in=[None, 1]).exists()
+    logged = queries.captured_queries[-1]["sql"]
+    assert "= 'O''Reilly'" in logged and "IN (1)" in logged, logged
+    Item.objects.all().delete()
+
+
 def check_iexact_expressions(Writer):
     """iexact against another column is an exact match: its wildcards stay literal."""
     from django.db.models import F
@@ -970,6 +1011,7 @@ def main():
 
         check_savepoints(Item)
         check_lookups(Item)
+        check_last_executed_query(Item)
         check_dates(Event)
         check_field_types(Typed)
         check_durations(Span)
