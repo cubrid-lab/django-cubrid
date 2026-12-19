@@ -11,11 +11,11 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import NotSupportedError
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.backends.base.client import BaseDatabaseClient
-from django.db.backends.base.creation import BaseDatabaseCreation
 from django.db.backends.base.validation import BaseDatabaseValidation
 from pycubrid.connection import Connection as DriverConnection
 from pycubrid.cursor import Cursor as DriverCursor
 
+from .creation import DatabaseCreation
 from .features import DatabaseFeatures
 from .introspection import DatabaseIntrospection
 from .operations import DatabaseOperations
@@ -59,7 +59,7 @@ class DatabaseWrapper(BaseDatabaseWrapper):
     display_name = "CUBRID"
     Database = pycubrid
     client_class = BaseDatabaseClient
-    creation_class = BaseDatabaseCreation
+    creation_class = DatabaseCreation
     validation_class = BaseDatabaseValidation
     features_class = DatabaseFeatures
     ops_class = DatabaseOperations

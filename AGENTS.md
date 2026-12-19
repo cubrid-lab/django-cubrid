@@ -24,6 +24,8 @@ follow [CONTRIBUTING.md](CONTRIBUTING.md); everything there applies to agents to
 | `tests/test_connection.py` | Offline characterization of connection settings, autocommit and `is_usable` |
 | `tests/test_backend.py` | Offline unit tests (no database), `unittest.TestCase` classes run by pytest |
 | `tests/live_smoke.py` | Live test against a disposable CUBRID database |
+| `tests/live_test_runner.py` | Live check of `manage.py test` with a pre-created `TEST.NAME` database |
+| `src/django_pycubrid/creation.py` | `DatabaseCreation`: uses `TEST.NAME`, never creates or drops databases |
 | `tests/smoke_app/` | Django app and migration used by the live test |
 | `Makefile` | uv-based install, test, build and live-smoke targets |
 | `.github/workflows/ci.yml` | Lock check, uv build, installed-wheel tests, live smoke |

@@ -26,6 +26,22 @@ DATABASES = {
 ```
 
 Import `os` in your settings module. Use a disposable database while evaluating migrations.
+
+### Running your project's tests
+
+CUBRID creates databases with the `cubrid createdb` utility and rejects SQL
+`CREATE DATABASE`, so `manage.py test` can't create its own test database. Create an
+empty database for it on the server and name it in `TEST`:
+
+```python
+DATABASES["default"]["TEST"] = {"NAME": "your_cubrid_test_database"}
+```
+
+The test name must differ from `NAME`. The test runner refuses to start if that
+database isn't empty, unless you pass `--keepdb`. At the end of a normal run it drops
+only the tables Django created there, and only in the database it prepared in that
+run; it never creates or drops a database. `--parallel` is not supported. Test
+suites without database tests don't need `TEST.NAME`.
 For a pre-existing table, map its columns explicitly in a model with `managed = False`
 and use an account with `SELECT` grants. When the reader differs from the table
 owner, a CUBRID synonym gives Django a single table identifier for its generated

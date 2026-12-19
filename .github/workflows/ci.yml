@@ -17,6 +17,7 @@ jobs:
       CUBRID_HOST: 127.0.0.1
       CUBRID_PORT: "33000"
       CUBRID_DATABASE: django_smoke
+      CUBRID_TEST_DATABASE: django_test
       CUBRID_USER: dba
       CUBRID_PASSWORD: ""
     steps:
@@ -151,6 +152,14 @@ jobs:
                       raise
                   time.sleep(2)
           PY
+      # CUBRID can't create databases from SQL, so the test runner needs a second,
+      # pre-created database for DATABASES["default"]["TEST"]["NAME"].
+      - name: Create the test database for the Django test runner
+        run: |
+          docker exec django-cubrid-ci su - cubrid -c \
+            "mkdir -p \$CUBRID_DATABASES/$CUBRID_TEST_DATABASE && cd \$CUBRID_DATABASES/$CUBRID_TEST_DATABASE && cubrid createdb --db-volume-size=20M --log-volume-size=20M $CUBRID_TEST_DATABASE en_US.utf8 && cubrid server start $CUBRID_TEST_DATABASE"
+      - name: Verify Django's test runner against CUBRID
+        run: '"$TEST_PYTHON" tests/live_test_runner.py'
       - name: Verify the Django ORM against CUBRID
         run: '"$TEST_PYTHON" tests/live_smoke.py'
       - name: Show CUBRID logs on failure

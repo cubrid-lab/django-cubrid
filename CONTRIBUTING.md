@@ -40,6 +40,7 @@ The Makefile wraps the common commands, all through uv and the lock:
 | `make typecheck` | mypy on `src/django_pycubrid` |
 | `make build` | `uv build`, wheel and sdist into `dist/` |
 | `make live-smoke` | The live smoke test; requires `CUBRID_DATABASE` and `CUBRID_PASSWORD` |
+| `make live-test-runner` | The live test-runner check; also requires `CUBRID_TEST_DATABASE` |
 | `make help` | Lists the targets |
 
 When you change dependencies in `pyproject.toml`, run `uv lock` and commit the
@@ -114,6 +115,12 @@ atomic rollback and a read-only account check against a real CUBRID server.
   `CUBRID_PASSWORD` is not set (an empty password must be set explicitly). It
   never creates, starts or deletes a database.
 
+**The live test-runner check** (`tests/live_test_runner.py`) runs Django's
+`DiscoverRunner` against a second, pre-created database named in `TEST.NAME`
+(`CUBRID_TEST_DATABASE`). It checks a normal run, two `--keepdb` runs, the refusal of
+a non-empty test database, and that the main database is untouched. Run it before
+the live smoke test, which needs an empty main database.
+
 A throwaway container with the same image CI uses:
 
 ```sh
@@ -121,6 +128,10 @@ docker run --rm --detach --name django-cubrid-smoke \
   --publish 127.0.0.1:33000:33000 --env CUBRID_DB=django_smoke \
   cubrid/cubrid:11.4@sha256:a8c8792f8092cb4ddf200cf0ab1bb6caac164194d9aec9d6ff2a828c3ec1b604
 # wait until the server accepts connections, then:
+# second database for the test-runner check
+docker exec django-cubrid-smoke su - cubrid -c \
+  'mkdir -p $CUBRID_DATABASES/django_test && cd $CUBRID_DATABASES/django_test && cubrid createdb --db-volume-size=20M --log-volume-size=20M django_test en_US.utf8 && cubrid server start django_test'
+make live-test-runner CUBRID_DATABASE=django_smoke CUBRID_TEST_DATABASE=django_test CUBRID_PASSWORD=
 make live-smoke CUBRID_DATABASE=django_smoke CUBRID_PASSWORD=
 docker rm -f django-cubrid-smoke
 ```
@@ -133,7 +144,7 @@ and format checks and mypy, builds the wheel and sdist with `uv build`, and inst
 separate environment. It confirms that the module is imported from that
 installation rather than from `src/`, checks that pytest and unittest collect the
 same offline tests, runs the offline tests with both runners, and runs the live
-smoke test against the pinned CUBRID 11.4.7 image. Keep that installed-wheel
+test-runner check and the live smoke test against the pinned CUBRID 11.4.7 image. Keep that installed-wheel
 guarantee when you change the workflow.
 
 ## Pull requests
