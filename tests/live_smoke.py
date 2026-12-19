@@ -635,6 +635,12 @@ def main():
                             "The reader could update a table with only SELECT granted."
                         )
                     assert ExistingItem.objects.get(pk=1).name == "existing record"
+                    # SELECTs without a table end in bare_select_suffix (FROM db_root);
+                    # an account with no grants of its own must be able to run them.
+                    suffix = connections["reader"].features.bare_select_suffix
+                    with connections["reader"].cursor() as cursor:
+                        cursor.execute(f"SELECT 1{suffix}")
+                        assert cursor.fetchone() == (1,), suffix
                 finally:
                     connections["reader"].close()
                     with connection.cursor() as cursor:
