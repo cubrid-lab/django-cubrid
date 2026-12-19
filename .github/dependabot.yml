@@ -16,6 +16,10 @@ updates:
       # to it deliberately, with CI and docs/SUPPORT_MATRIX.md, not by Dependabot.
       - dependency-name: "django"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # django-stubs versions follow Django (5.2.x types Django 5.2); a newer series
+      # types a Django release this backend doesn't support yet.
+      - dependency-name: "django-stubs"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       dev-tools:
         applies-to: version-updates
