@@ -49,6 +49,15 @@ database isn't empty, unless you pass `--keepdb`. At the end of a normal run it 
 only the tables Django created there, and only in the database it prepared in that
 run; it never creates or drops a database. `--parallel` is not supported. Test
 suites without database tests don't need `TEST.NAME`.
+
+When the test runner prepares the database it creates a marker table,
+`django_pycubrid_test_marker`, there. `--keepdb` reuses a non-empty database only when
+it has that marker, so a mistyped `TEST.NAME` that points at a real database is
+refused before anything changes it. The marker is dropped together with the last
+table at the end of a normal run, and stays while `--keepdb` keeps the tables. A
+database kept with `--keepdb` before the marker existed is refused once: check that
+`TEST.NAME` names your test database, then empty it, or mark it yourself with
+`CREATE TABLE django_pycubrid_test_marker (created_at DATETIME)`.
 For a pre-existing table, map its columns explicitly in a model with `managed = False`
 and use an account with `SELECT` grants. When the reader differs from the table
 owner, a CUBRID synonym gives Django a single table identifier for its generated
@@ -102,9 +111,12 @@ second account with `SELECT` grants can read an unmanaged model and cannot updat
 its rows. The smoke test creates Django's migration tracking table.
 `CUBRID_HOST` and `CUBRID_PORT` default to `localhost` and `33000`.
 
-The backend covers single-table models, foreign keys, common migration
-operations, introspection and `inspectdb`; many-to-many relations and some
-index and constraint kinds are not verified yet. [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)
+The backend covers single-table models, foreign keys, many-to-many and one-to-one
+relations, common migration operations, introspection and `inspectdb`; some index
+and constraint kinds are not verified yet. CUBRID only accepts foreign keys
+that reference a primary key, so a `ForeignKey(to_field=...)` that points at another
+unique column gets an index but no database constraint, and the system check
+`cubrid.W001` says so. [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)
 lists what is verified, declared or unsupported, and [ROADMAP.md](ROADMAP.md)
 gives the planned order and the first-release gate.
 

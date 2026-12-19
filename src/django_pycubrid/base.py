@@ -9,7 +9,6 @@ from typing import Any
 from django.core.exceptions import ImproperlyConfigured
 from django.db import NotSupportedError
 from django.db.backends.base.base import BaseDatabaseWrapper
-from django.db.backends.base.validation import BaseDatabaseValidation
 from pycubrid.connection import Connection as DriverConnection
 from pycubrid.cursor import Cursor as DriverCursor
 
@@ -20,6 +19,7 @@ from .features import DatabaseFeatures
 from .introspection import DatabaseIntrospection
 from .operations import DatabaseOperations
 from .schema import DatabaseSchemaEditor
+from .validation import DatabaseValidation
 
 
 _PARAMETER_TOKEN = re.compile(r"%%|%s")
@@ -60,7 +60,7 @@ class DatabaseWrapper(BaseDatabaseWrapper):
     Database = database
     client_class = DatabaseClient
     creation_class = DatabaseCreation
-    validation_class = BaseDatabaseValidation
+    validation_class = DatabaseValidation
     features_class = DatabaseFeatures
     ops_class = DatabaseOperations
     introspection_class = DatabaseIntrospection
