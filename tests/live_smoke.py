@@ -129,8 +129,14 @@ def check_last_executed_query(Item):
     """Logged SQL shows parameters as literals that the server reads back unchanged."""
     from datetime import date, datetime, time, timedelta, timezone
     from decimal import Decimal
+    from zoneinfo import ZoneInfo
 
     from django.test.utils import CaptureQueriesContext
+    from pycubrid._cursor_common import bind_parameters
+
+    from django_pycubrid.base import convert_placeholders
+
+    zurich = ZoneInfo("Europe/Zurich")
 
     values = [
         None,
@@ -141,10 +147,14 @@ def check_last_executed_query(Item):
         Decimal("12.3400"),
         "O'Reilly",
         "back\\slash \\'",
+        "C:\\new\r\nline\\",
         "100% _?",
         b"\x00A\xff",
         datetime(2024, 1, 2, 3, 4, 5, 678000),
         datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone(timedelta(hours=9))),
+        # A named zone keeps its region; the second 02:30 of 2024-10-27 adds "CET".
+        datetime(2024, 7, 1, 12, 0, 0, 250000, tzinfo=zurich),
+        datetime(2024, 10, 27, 2, 30, tzinfo=zurich, fold=1),
         date(999, 2, 28),
         time(23, 59, 1),
     ]
@@ -153,6 +163,12 @@ def check_last_executed_query(Item):
         cursor.execute(sql, values)
         expected = cursor.fetchone()
         rendered = connection.ops.last_executed_query(cursor, sql, values)
+        # The displayed SQL is the text pycubrid sent, in the negotiated backslash mode.
+        mode = connection.driver._no_backslash_escapes
+        assert mode is True, mode  # CUBRID's default, no_backslash_escapes=yes
+        sent = bind_parameters(convert_placeholders(sql), values, no_backslash_escapes=mode)
+        assert rendered == sent, (rendered, sent)
+        assert "Europe/Zurich'" in rendered and "Europe/Zurich CET'" in rendered, rendered
         # Run the rendered text itself, without parameters.
         cursor.execute(rendered)
         found = cursor.fetchone()
