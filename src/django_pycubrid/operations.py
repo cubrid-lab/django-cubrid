@@ -119,7 +119,7 @@ def _zone(value: datetime, offset: timedelta) -> str:
         return key
     name = second.tzname()
     other = first.tzname()
-    if name is not None and name != other and _TZ_ABBREV.fullmatch(name):
+    if type(name) is str and type(other) is str and name != other and _TZ_ABBREV.fullmatch(name):
         return f"{key} {name}"
     return _offset_zone(second_offset)
 
@@ -245,11 +245,19 @@ class DatabaseOperations(BaseDatabaseOperations):
             return "UPPER(%s)"
         return "%s"
 
-    def _no_backslash_escapes(self) -> bool | None:
-        # The backslash mode pycubrid negotiated for the open connection (it probes the
-        # server at connect time unless OPTIONS pins it), or None when unknown.
+    def _literals(self, params: Sequence[Any]) -> list[str] | None:
+        # The literals pycubrid writes for these parameters in the backslash mode it
+        # negotiated for the open connection (it probes the server at connect time
+        # unless OPTIONS pins it). Without a known mode, None if any literal depends
+        # on it.
         mode = getattr(self.connection.connection, "_no_backslash_escapes", None)
-        return mode if isinstance(mode, bool) else None
+        if isinstance(mode, bool):
+            return [sql_literal(param, no_backslash_escapes=mode) for param in params]
+        literals = [sql_literal(param) for param in params]
+        for param, literal in zip(params, literals):
+            if literal != sql_literal(param, no_backslash_escapes=False):
+                return None
+        return literals
 
     def last_executed_query(self, cursor: Any, sql: str, params: Any) -> str:
         # Used for connection.queries and the django.db.backends log; the statement
@@ -259,34 +267,26 @@ class DatabaseOperations(BaseDatabaseOperations):
         # literal depends on a backslash mode that isn't known.
         if params is None:
             return sql
-        if isinstance(params, (list, tuple)) and not any(
-            isinstance(param, (list, tuple)) for param in params
+        if (
+            isinstance(params, (list, tuple))
+            and not any(isinstance(param, (list, tuple)) for param in params)
+            and sum(token == "%s" for token in PARAMETER_TOKEN.findall(sql)) == len(params)
         ):
-            mode = self._no_backslash_escapes()
-            if mode is None:
-                rendered = [sql_literal(param) for param in params]
-                known = all(
-                    literal == sql_literal(param, no_backslash_escapes=False)
-                    for param, literal in zip(params, rendered)
-                )
-            else:
-                rendered = [sql_literal(param, no_backslash_escapes=mode) for param in params]
-                known = True
-            literals = iter(rendered)
+            rendered = self._literals(params)
+            if rendered is not None:
+                literals = iter(rendered)
 
-            def render(match: re.Match[str]) -> str:
-                if match[0] == "%%":
-                    return "%"
-                literal = next(literals)
-                # A negative number right after a "-" would form "--", a line
-                # comment; pycubrid inserts a space there at execution, and so
-                # does this. No rendered literal ends with "-".
-                if literal.startswith("-") and sql[match.start() - 1 : match.start()] == "-":
-                    return " " + literal
-                return literal
+                def render(match: re.Match[str]) -> str:
+                    if match[0] == "%%":
+                        return "%"
+                    literal = next(literals)
+                    # A negative number right after a "-" would form "--", a line
+                    # comment; pycubrid inserts a space there at execution, and so
+                    # does this. No rendered literal ends with "-".
+                    if literal.startswith("-") and sql[match.start() - 1 : match.start()] == "-":
+                        return " " + literal
+                    return literal
 
-            count = sum(token == "%s" for token in PARAMETER_TOKEN.findall(sql))
-            if known and count == len(params):
                 return PARAMETER_TOKEN.sub(render, sql)
         result: str = super().last_executed_query(cursor, sql, params)
         return result

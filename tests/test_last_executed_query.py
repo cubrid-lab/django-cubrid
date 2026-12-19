@@ -1,6 +1,6 @@
 """last_executed_query() renders parameters as CUBRID literals, checked offline."""
 
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest import TestCase, mock
@@ -34,6 +34,29 @@ def negotiated(mode):
     return mock.patch.object(
         connections["default"], "connection", SimpleNamespace(_no_backslash_escapes=mode)
     )
+
+
+class RepeatingZone(tzinfo):
+    """A named zone whose wall times all repeat: +02:00, then +01:00 (fold=1).
+
+    Only the second occurrence has an abbreviation.
+    """
+
+    key = "Test/Repeating"
+
+    def utcoffset(self, dt):
+        return timedelta(hours=1 if dt.fold else 2)
+
+    def dst(self, dt):
+        return timedelta(0)
+
+    def tzname(self, dt):
+        return "TST" if dt.fold else None
+
+
+class BrokenZone(tzinfo):
+    def utcoffset(self, dt):
+        raise ValueError("broken")
 
 
 ZURICH = ZoneInfo("Europe/Zurich")
@@ -73,6 +96,9 @@ DRIVER_VALUES = [
     # America/New_York repeats 01:00-02:00 on 2024-11-03: EDT, then EST.
     datetime(2024, 11, 3, 1, 30, tzinfo=NEW_YORK, fold=1),
     datetime(2024, 7, 1, 12, tzinfo=ZoneInfo("Asia/Seoul")),
+    # The first occurrence has no abbreviation: named by its offset.
+    datetime(2024, 1, 2, 3, tzinfo=RepeatingZone(), fold=1),
+    datetime(2024, 1, 2, 3, tzinfo=RepeatingZone()),
     # Repeated wall times whose abbreviations are numeric ("-02", "+1030"): the
     # second occurrence is named by its offset.
     datetime(2018, 2, 17, 23, 30, tzinfo=ZoneInfo("America/Sao_Paulo"), fold=1),
@@ -154,6 +180,7 @@ class SqlLiteralTests(TestCase):
                 datetime(2024, 4, 7, 1, 45, tzinfo=ZoneInfo("Australia/Lord_Howe"), fold=1),
                 "+10:30",
             ),
+            (datetime(2024, 1, 2, 3, tzinfo=RepeatingZone(), fold=1), "+01:00"),
             (datetime(2024, 1, 2, tzinfo=timezone.utc), "+00:00"),
         ]
         for value, zone in cases:
@@ -202,8 +229,10 @@ class LastExecutedQueryTests(TestCase):
     def test_falls_back_to_the_base_form(self):
         # executemany() passes a list of parameter lists.
         self.assertTrue(last_query("INSERT INTO t VALUES (%s)", [[1], [2]]).startswith("QUERY = "))
-        # The placeholders don't match the parameters.
+        # The placeholders don't match the parameters; nothing is rendered then.
         self.assertTrue(last_query("SELECT %s, %s", [1]).startswith("QUERY = "))
+        broken = datetime(2024, 1, 2, tzinfo=BrokenZone())
+        self.assertTrue(last_query("SELECT %s, %s", [broken]).startswith("QUERY = "))
 
     def test_matches_the_executed_sql(self):
         sql = "SELECT " + ", ".join(["%s"] * len(DRIVER_VALUES)) + " FROM db_root WHERE 2-%s"
