@@ -1,12 +1,70 @@
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, NamedTuple, cast
 
 from django.db.backends.base.introspection import BaseDatabaseIntrospection, TableInfo
 from django.db.backends.utils import CursorWrapper
+from django.db.models import Index
+from pycubrid.constants import CCISchemaType
+
+
+class FieldInfo(NamedTuple):
+    """Django's FieldInfo fields plus whether the column has an AUTO_INCREMENT serial."""
+
+    name: str
+    type_code: str
+    display_size: int | None
+    internal_size: int | None
+    precision: int | None
+    scale: int | None
+    null_ok: bool
+    default: str | None
+    collation: str | None
+    is_autofield: bool
+
+
+# VARCHAR(1073741823) is CUBRID's largest string and the column type of TextField.
+_TEXT_LENGTH = 1073741823
+
+
+def _unqualified(name: str) -> str:
+    """Catalog results name tables as owner.table; Django uses the bare name."""
+    return name.rsplit(".", 1)[-1]
 
 
 class DatabaseIntrospection(BaseDatabaseIntrospection):
+    # Keys are db_attribute.data_type values.
+    data_types_reverse = {
+        "SHORT": "SmallIntegerField",
+        "SMALLINT": "SmallIntegerField",
+        "INTEGER": "IntegerField",
+        "BIGINT": "BigIntegerField",
+        "NUMERIC": "DecimalField",
+        "FLOAT": "FloatField",
+        "DOUBLE": "FloatField",
+        "CHAR": "CharField",
+        "STRING": "CharField",
+        "VARCHAR": "CharField",
+        "DATE": "DateField",
+        "TIME": "TimeField",
+        "DATETIME": "DateTimeField",
+        "TIMESTAMP": "DateTimeField",
+        "VARBIT": "BinaryField",
+        "BIT": "BinaryField",
+        "BLOB": "BinaryField",
+        "CLOB": "TextField",
+    }
+
+    def get_field_type(self, data_type: Any, description: Any) -> str:
+        if description.is_autofield:
+            return {"SMALLINT": "SmallAutoField", "BIGINT": "BigAutoField"}.get(
+                data_type, "AutoField"
+            )
+        field_type: str = super().get_field_type(data_type, description)
+        if field_type == "CharField" and description.internal_size == _TEXT_LENGTH:
+            return "TextField"
+        return field_type
+
     def get_table_list(self, cursor: CursorWrapper | None) -> list[TableInfo]:
         # The base signature allows None, but Django always passes an open cursor
         # (BaseDatabaseIntrospection.table_names opens one when given none).
@@ -14,4 +72,111 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         cursor.execute("SELECT class_name, class_type FROM db_class WHERE is_system_class = 'NO'")
         return [
             TableInfo(name, "v" if kind == "VCLASS" else "t") for name, kind in cursor.fetchall()
+        ]
+
+    def get_table_description(  # type: ignore[override]
+        self, cursor: CursorWrapper, table_name: str
+    ) -> list[FieldInfo]:
+        autofields = {row["column"] for row in self.get_sequences(cursor, table_name)}
+        # Report a column's collation only when it differs from the database default,
+        # so inspectdb adds db_collation only where a column chose its own.
+        cursor.execute("SELECT COLLATION('')")
+        (default_collation,) = cursor.fetchone()
+        cursor.execute(
+            "SELECT attr_name, data_type, prec, scale, is_nullable, default_value, collation "
+            "FROM db_attribute WHERE class_name = %s AND attr_type = 'INSTANCE' "
+            "ORDER BY def_order",
+            [table_name],
+        )
+        description = []
+        for name, data_type, precision, scale, nullable, default, collation in cursor.fetchall():
+            is_string = data_type in ("CHAR", "STRING", "VARCHAR")
+            description.append(
+                FieldInfo(
+                    name,
+                    data_type,
+                    precision if is_string else None,
+                    precision,
+                    precision,
+                    scale,
+                    nullable == "YES",
+                    default,
+                    None if collation in ("Not applicable", default_collation) else collation,
+                    name in autofields,
+                )
+            )
+        return description
+
+    def get_sequences(
+        self, cursor: CursorWrapper | None, table_name: str, table_fields: Any = ()
+    ) -> list[dict[str, str]]:
+        cursor = cast(CursorWrapper, cursor)
+        # AUTO_INCREMENT columns own a serial named <table>_ai_<column>.
+        cursor.execute(
+            "SELECT attr_name FROM db_serial WHERE class_name = %s AND attr_name IS NOT NULL",
+            [table_name],
+        )
+        return [{"table": table_name, "column": column} for (column,) in cursor.fetchall()]
+
+    def get_relations(
+        self, cursor: CursorWrapper | None, table_name: str
+    ) -> dict[str, tuple[str, str]]:
+        return {
+            column: (target_column, target_table)
+            for _, column, target_table, target_column in self._foreign_keys(table_name)
+        }
+
+    def get_constraints(
+        self, cursor: CursorWrapper | None, table_name: str
+    ) -> dict[str, dict[str, Any]]:
+        cursor = cast(CursorWrapper, cursor)
+        cursor.execute(
+            "SELECT i.index_name, i.is_unique, i.is_primary_key, i.is_foreign_key, "
+            "k.key_attr_name, k.asc_desc "
+            "FROM db_index i JOIN db_index_key k "
+            "ON k.index_name = i.index_name AND k.class_name = i.class_name "
+            "WHERE i.class_name = %s ORDER BY i.index_name, k.key_order",
+            [table_name],
+        )
+        foreign_keys = {
+            name: (target_table, target_column)
+            for name, _, target_table, target_column in self._foreign_keys(table_name)
+        }
+        constraints: dict[str, dict[str, Any]] = {}
+        for name, unique, primary, foreign, column, order in cursor.fetchall():
+            if name not in constraints:
+                primary_key = primary == "YES"
+                is_unique = unique == "YES"
+                is_foreign = foreign == "YES"
+                # Unique, primary key and foreign key constraints are backed by indexes
+                # in CUBRID; Django treats only plain indexes as "index" entries.
+                plain_index = not (primary_key or is_unique or is_foreign)
+                constraints[name] = {
+                    "columns": [],
+                    "orders": [],
+                    "primary_key": primary_key,
+                    "unique": is_unique or primary_key,
+                    "foreign_key": foreign_keys.get(name) if is_foreign else None,
+                    "check": False,
+                    "index": plain_index,
+                    "type": Index.suffix if plain_index else None,
+                    "definition": None,
+                    "options": None,
+                }
+            constraints[name]["columns"].append(column)
+            constraints[name]["orders"].append(order)
+        return constraints
+
+    def _foreign_keys(self, table_name: str) -> list[tuple[str, str, str, str]]:
+        """(constraint name, column, referenced table, referenced column) for each key."""
+        self.connection.ensure_connection()
+        driver = self.connection.connection
+        packet = driver.get_schema_info(CCISchemaType.IMPORTED_KEYS, table_name)
+        rows = driver.fetch_schema_info(packet)
+        # PKTABLE_NAME, PKCOLUMN_NAME, FKTABLE_NAME, FKCOLUMN_NAME, KEY_SEQ, UPDATE_RULE,
+        # DELETE_RULE, FK_NAME, PK_NAME
+        return [
+            (row[7], row[3], _unqualified(row[0]), row[1])
+            for row in rows
+            if _unqualified(row[2]) == table_name
         ]

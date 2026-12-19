@@ -320,6 +320,107 @@ def check_field_types(Typed):
     Typed.objects.all().delete()
 
 
+def seed_before_schema_changes():
+    """Rows that migration 0005 has to carry through its column changes."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            'INSERT INTO "smoke_app_author" ("name", "email") VALUES (%s, %s)',
+            ["Ann", "ann@example.com"],
+        )
+        cursor.execute('SELECT "id" FROM "smoke_app_author"')
+        (author_id,) = cursor.fetchone()
+        cursor.execute(
+            'INSERT INTO "smoke_app_book" ("title", "author_id", "pages") VALUES (%s, %s, %s)',
+            ["Seeded", author_id, None],
+        )
+
+
+def check_schema(Writer, Book):
+    """Rows survive 0005; the resulting schema introspects and inspects correctly."""
+    import io
+
+    from django.db import IntegrityError, transaction
+
+    seeded = Book.objects.select_related("author").get()
+    assert (seeded.headline, seeded.pages, seeded.isbn) == ("Seeded", 0, ""), seeded.__dict__
+    assert seeded.author.name == "Ann"
+
+    bob = Writer.objects.create(name="B" * 120, email="bob@example.com")
+    book = Book.objects.create(headline="Second", author=bob, editor=seeded.author, pages=10)
+    assert set(
+        Book.objects.filter(author__email="bob@example.com").values_list("pk", flat=True)
+    ) == {book.pk}
+    assert list(seeded.author.edited_books.all()) == [book]
+    try:
+        with transaction.atomic():
+            Book.objects.create(headline="Second", author=bob)
+    except IntegrityError:
+        pass
+    else:
+        raise AssertionError("The unique constraint on (author, headline) was not created.")
+    try:
+        with transaction.atomic():
+            Writer.objects.create(name="dup", email="bob@example.com")
+    except IntegrityError:
+        pass
+    else:
+        raise AssertionError("unique=True on Writer.email was not created.")
+
+    introspection = connection.introspection
+    with connection.cursor() as cursor:
+        table = Book._meta.db_table
+        writers = Writer._meta.db_table
+        columns = {row.name: row for row in introspection.get_table_description(cursor, table)}
+        assert list(columns) == ["id", "headline", "author_id", "pages", "isbn", "editor_id"], (
+            columns
+        )
+        assert columns["id"].is_autofield and not columns["id"].null_ok
+        assert columns["headline"].display_size == 100
+        assert columns["pages"].type_code == "BIGINT" and not columns["pages"].null_ok
+        assert columns["editor_id"].null_ok
+        assert introspection.get_primary_key_column(cursor, table) == "id"
+        assert introspection.get_sequences(cursor, table) == [{"table": table, "column": "id"}]
+        assert introspection.get_relations(cursor, table) == {
+            "author_id": ("id", writers),
+            "editor_id": ("id", writers),
+        }
+        constraints = introspection.get_constraints(cursor, table)
+        by_columns = {}
+        for name, info in constraints.items():
+            by_columns.setdefault(tuple(info["columns"]), []).append((name, info))
+        [(_, primary)] = by_columns[("id",)]
+        assert primary["primary_key"] and primary["unique"]
+        foreign = [info for _, info in by_columns[("author_id",)] if info["foreign_key"]]
+        assert [info["foreign_key"] for info in foreign] == [(writers, "id")], constraints
+        unique = constraints["book_author_headline_uniq"]
+        assert unique["unique"] and unique["columns"] == ["author_id", "headline"], unique
+        index = constraints["book_headline_idx"]
+        assert index["index"] and index["orders"] == ["ASC", "DESC"], index
+        # 0005 added and then removed an index on rating; nothing of it may remain.
+        assert not any("rating" in info["columns"] for info in constraints.values()), constraints
+        writer_columns = [row.name for row in introspection.get_table_description(cursor, writers)]
+        assert writer_columns == ["id", "name", "email"], writer_columns
+        name_column = introspection.get_table_description(cursor, writers)[1]
+        assert name_column.display_size == 120, name_column
+        assert name_column.collation is None, name_column
+
+    out = io.StringIO()
+    call_command("inspectdb", table, stdout=out)
+    models_source = out.getvalue()
+    for expected in [
+        "id = models.BigAutoField(primary_key=True)",
+        "headline = models.CharField(max_length=100)",
+        "author = models.ForeignKey('SmokeAppWriter', models.DO_NOTHING)",
+        "pages = models.BigIntegerField()",
+        "editor = models.ForeignKey('SmokeAppWriter', models.DO_NOTHING, related_name=",
+        "unique_together = (('author', 'headline'),)",
+    ]:
+        assert expected in models_source, (expected, models_source)
+
+    Book.objects.all().delete()
+    Writer.objects.all().delete()
+
+
 def main():
     reader = f"django_reader_{uuid4().hex[:8]}"
     database = {
@@ -342,7 +443,7 @@ def main():
     )
     django.setup()
 
-    from smoke_app.models import Event, ExistingItem, Item, Typed
+    from smoke_app.models import Book, Event, ExistingItem, Item, Typed, Writer
 
     if connection.introspection.table_names():
         raise RuntimeError("The smoke test requires an empty, disposable database.")
@@ -351,6 +452,9 @@ def main():
         pass
 
     try:
+        # Stop before the schema changes in 0005 so they run against tables with rows.
+        call_command("migrate", "smoke_app", "0004", interactive=False)
+        seed_before_schema_changes()
         call_command("migrate", "smoke_app", interactive=False)
 
         item = Item.objects.create(name="O'Reilly", count=1)
@@ -379,6 +483,7 @@ def main():
         check_lookups(Item)
         check_dates(Event)
         check_field_types(Typed)
+        check_schema(Writer, Book)
 
         with connection.cursor() as cursor:
             cursor.execute(
@@ -428,6 +533,7 @@ def main():
         assert Item._meta.db_table not in tables
         assert Event._meta.db_table not in tables
         assert Typed._meta.db_table not in tables
+        assert not {Writer._meta.db_table, Book._meta.db_table, "smoke_app_author"} & set(tables)
         print("PASS: CUBRID", ".".join(map(str, connection.get_database_version())))
     finally:
         connection.close()
