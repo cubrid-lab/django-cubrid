@@ -12,7 +12,7 @@ if not settings.configured:
     )
     django.setup()
 
-from django.db import connections, models
+from django.db import NotSupportedError, connections, models
 
 from django_pycubrid.introspection import FieldInfo
 from django_pycubrid.operations import flush_order
@@ -23,6 +23,26 @@ class Shelf(models.Model):
 
     class Meta:
         app_label = "schema_sql"
+
+
+class Reader(models.Model):
+    name = models.CharField(max_length=30)
+
+    class Meta:
+        app_label = "schema_sql"
+
+
+class Loan(models.Model):
+    shelf = models.ForeignKey(Shelf, models.CASCADE)
+    reader = models.ForeignKey(Reader, models.CASCADE)
+
+    class Meta:
+        app_label = "schema_sql"
+
+
+class UnmappedField(models.Field):
+    def db_type(self, connection):
+        return None
 
 
 def collected(action):
@@ -78,6 +98,16 @@ class SchemaSqlTests(TestCase):
         )
         sql = collected(lambda editor: editor.remove_index(Shelf, index))
         self.assertEqual(sql, ['DROP INDEX "shelf_label_idx" ON "schema_sql_shelf";'])
+
+    def test_many_to_many_field_with_through_model_has_no_column(self):
+        readers = field(Shelf, "readers", models.ManyToManyField(Reader, through=Loan))
+        self.assertEqual(collected(lambda editor: editor.add_field(Shelf, readers)), [])
+        self.assertEqual(collected(lambda editor: editor.remove_field(Shelf, readers)), [])
+
+    def test_unmapped_concrete_field_is_rejected(self):
+        unmapped = field(Shelf, "odd", UnmappedField())
+        with self.assertRaisesRegex(NotSupportedError, "no mapping for UnmappedField"):
+            collected(lambda editor: editor.add_field(Shelf, unmapped))
 
     def test_literal_defaults(self):
         editor = connections["default"].schema_editor(collect_sql=True)
