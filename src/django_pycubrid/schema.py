@@ -1,14 +1,62 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Sequence
 from typing import Any
 
+from django.core.exceptions import FieldDoesNotExist
 from django.db import NotSupportedError
 from django.db.backends.base.schema import BaseDatabaseSchemaEditor
 from django.db.backends.ddl_references import Statement
-from django.db.models import Field, Model
+from django.db.models import Field, ForeignKey, Index, Model
 
 from .introspection import fold_identifier
+
+
+def references_non_primary_key(field: Field[Any, Any]) -> bool:
+    """Whether field is a foreign key with a database constraint that CUBRID rejects.
+
+    CUBRID 11.4 accepts a FOREIGN KEY only when it references the parent table's
+    primary key ("The foreign key ... does not include the primary key member"), in
+    every form: inline in CREATE TABLE, as a table constraint, and in ALTER TABLE ...
+    ADD CONSTRAINT, whether the target column is UNIQUE or has a unique index. So a
+    ForeignKey(to_field=...) that points at another column gets its column and index
+    but no database constraint, as with db_constraint=False.
+    """
+    # django-stubs 5.2.9 doesn't declare ForeignKey.db_constraint.
+    if not isinstance(field, ForeignKey) or not getattr(field, "db_constraint", True):
+        return False
+    related_model: Any = field.remote_field.model
+    if isinstance(related_model, str):
+        # Not resolved yet; Django resolves relations before it runs checks or DDL.
+        return False
+    try:
+        target = field.target_field
+    except FieldDoesNotExist:
+        # A to_field that doesn't exist; Django's own checks report it (fields.E312).
+        return False
+    return not bool(target.primary_key)
+
+
+def _has_constraint(field: Field[Any, Any]) -> bool:
+    """Whether the schema editor creates a database constraint for field."""
+    return (
+        isinstance(field, ForeignKey)
+        and bool(getattr(field, "db_constraint", True))
+        and not references_non_primary_key(field)
+    )
+
+
+class SkippedForeignKey(Statement):
+    """Stands in for a foreign key constraint that CUBRID can't create.
+
+    The schema editor queues and executes statements from several places (CREATE
+    TABLE, ADD COLUMN, AlterField, rebuilding keys that point at an altered column);
+    execute() skips this one.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("")
 
 
 class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
@@ -52,6 +100,17 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
             if isinstance(sql, Statement):
                 sql.rename_table_references(old_db_table, new_db_table)
 
+    def execute(self, sql: Statement | str, params: Sequence[Any] | None = ()) -> None:
+        if isinstance(sql, SkippedForeignKey):
+            return
+        super().execute(sql, params)
+
+    def _create_fk_sql(self, model: type[Model], field: Any, suffix: str) -> Statement:
+        if references_non_primary_key(field):
+            return SkippedForeignKey()
+        statement: Statement = super()._create_fk_sql(model, field, suffix)  # type: ignore[misc]
+        return statement
+
     def _alter_field(
         self,
         model: type[Model],
@@ -71,6 +130,29 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
             # column, so alter everything else and keep the name.
             new_field = copy.copy(new_field)
             new_field.column = old_field.column
+        # Django creates a foreign key in AlterField only when it dropped one or the
+        # old field had none (no relation or db_constraint=False). A key to a column
+        # other than the primary key has db_constraint=True but no constraint in the
+        # database, so moving it to the primary key needs the constraint created here,
+        # and moving it away needs the index that the dropped constraint provided.
+        gains_constraint = (
+            isinstance(old_field, ForeignKey)
+            and bool(getattr(old_field, "db_constraint", True))
+            and references_non_primary_key(old_field)
+            and _has_constraint(new_field)
+        )
+        loses_constraint = _has_constraint(old_field) and references_non_primary_key(new_field)
+        if gains_constraint and self._field_should_be_indexed(model, old_field):
+            # The constraint brings its own index, as when the table is created.
+            meta_index_names = {index.name for index in model._meta.indexes}
+            for index_name in self._constraint_names(  # type: ignore[attr-defined]
+                model,
+                [old_field.column],
+                index=True,
+                type_=Index.suffix,
+                exclude=meta_index_names,
+            ):
+                self.execute(self._delete_index_sql(model, index_name))  # type: ignore[attr-defined]
         super()._alter_field(  # type: ignore[misc]
             model,
             old_field,
@@ -81,6 +163,17 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
             new_db_params,
             strict,
         )
+        if gains_constraint:
+            self.execute(self._create_fk_sql(model, new_field, "_fk_%(to_table)s_%(to_column)s"))
+        if (
+            loses_constraint
+            and old_field.db_index  # type: ignore[attr-defined]
+            and not old_field.unique
+            and self._field_should_be_indexed(model, new_field)
+        ):
+            # Django adds an index only when db_index or unique changed; dropping the
+            # constraint dropped the index that came with it.
+            self.execute(self._create_index_sql(model, fields=[new_field]))  # type: ignore[attr-defined]
 
     def quote_value(self, value: Any) -> str:
         if value is None:
@@ -118,6 +211,10 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
             return False
         # CUBRID creates an index for every foreign key constraint, so a separate index
         # is only needed when the constraint itself isn't created.
-        if field.get_internal_type() == "ForeignKey" and field.db_constraint:  # type: ignore[attr-defined]
+        if (
+            field.get_internal_type() == "ForeignKey"
+            and field.db_constraint  # type: ignore[attr-defined]
+            and not references_non_primary_key(field)
+        ):
             return False
         return True
