@@ -145,6 +145,8 @@ class DatabaseOperations(BaseDatabaseOperations):
     def time_trunc_sql(  # type: ignore[override]
         self, lookup_type: str, sql: str, params: Any, tzname: str | None = None
     ) -> tuple[str, Any]:
+        # Django passes tzname only when truncating a DateTimeField to a TimeField.
+        sql, params = self._convert_sql_to_tz(sql, params, tzname)
         if lookup_type in _TIME_FORMATS:
             return f"CAST(TIME_FORMAT({sql}, %s) AS TIME)", (*params, _TIME_FORMATS[lookup_type])
         raise ValueError(f"Invalid lookup type: {lookup_type!r}")

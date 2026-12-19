@@ -63,7 +63,10 @@ def check_dates(Event):
     from datetime import date, datetime, time
     from zoneinfo import ZoneInfo
 
+    from django.db.models import TimeField
     from django.db.models.functions import (
+        ExtractIsoYear,
+        ExtractYear,
         TruncDate,
         TruncDay,
         TruncHour,
@@ -125,6 +128,20 @@ def check_dates(Event):
         found = ids(**lookup)
         assert found == pks, (lookup, found, pks)
 
+    # Year and ISO-year filters compile to BETWEEN ranges computed in Python, so read
+    # the extracted values back to run the server-side SQL.
+    years = Event.objects.annotate(
+        y=ExtractYear("when"),
+        iy=ExtractIsoYear("when"),
+        dy=ExtractYear("day"),
+        diy=ExtractIsoYear("day"),
+    ).values_list("pk", "y", "iy", "dy", "diy")
+    assert {pk: rest for pk, *rest in years} == {
+        monday.pk: [2024, 2025, 2024, 2025],
+        sunday.pk: [2021, 2020, 2021, 2020],
+        may.pk: [2026, 2026, 2026, 2026],
+    }, list(years)
+
     assert list(Event.objects.dates("when", "month")) == [
         date(2021, 1, 1),
         date(2024, 12, 1),
@@ -178,6 +195,13 @@ def check_dates(Event):
         assert ids(when__date=date(2021, 1, 4)) == {sunday.pk}
         local_day = Event.objects.annotate(local=TruncDay("when")).get(pk=sunday.pk).local
         assert local_day == datetime(2021, 1, 4, tzinfo=seoul), local_day
+        # 23:30 UTC is 08:30 in Seoul; truncating to a time converts first.
+        local_hour = (
+            Event.objects.annotate(local=TruncHour("when", output_field=TimeField()))
+            .get(pk=sunday.pk)
+            .local
+        )
+        assert local_hour == time(8, 0), local_hour
     with timezone.override(ZoneInfo("America/New_York")):
         # 15:00 UTC is 11:00 in New York in May (EDT, UTC-4).
         assert ids(when__hour=11) == {may.pk}

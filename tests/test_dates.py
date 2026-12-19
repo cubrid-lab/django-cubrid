@@ -121,6 +121,15 @@ class TimeZoneConversionTests(TestCase):
             (sql, params), (f"CAST(NEW_TIME({COL}, %s, %s) AS DATE)", ("UTC", "+05:30"))
         )
 
+    def test_time_truncation_of_a_datetime_is_converted(self):
+        self.assertEqual(
+            self.ops.time_trunc_sql("hour", COL, (), "Asia/Seoul"),
+            (
+                f"CAST(TIME_FORMAT(NEW_TIME({COL}, %s, %s), %s) AS TIME)",
+                ("UTC", "Asia/Seoul", "%H:00:00"),
+            ),
+        )
+
     def test_connection_time_zone_needs_no_conversion(self):
         self.assertEqual(
             self.ops.datetime_extract_sql("hour", COL, (), "UTC"), (f"EXTRACT(HOUR FROM {COL})", ())
