@@ -58,6 +58,9 @@ uv sync --locked --python 3.12    # creates .venv from the lock
 After you change dependencies in `pyproject.toml`, run `uv lock` and commit the
 updated `uv.lock` with the change.
 
+Contribution rules, test boundaries and review expectations are in
+[CONTRIBUTING.md](CONTRIBUTING.md); AI coding agents also follow [AGENTS.md](AGENTS.md).
+
 ## Validation
 
 ```sh
