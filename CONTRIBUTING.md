@@ -32,7 +32,8 @@ The Makefile wraps the common commands, all through uv and the lock:
 | Target | What it does |
 |---|---|
 | `make install` | `uv sync --locked`; fails when the lock is stale |
-| `make test` | Offline unit tests, no database or credentials |
+| `make test` | Offline unit tests with pytest, no database or credentials |
+| `make test-unittest` | The same tests with the standard-library unittest runner |
 | `make lint` | `ruff check src tests` (never modifies files) |
 | `make format-check` | `ruff format --check src tests` (never modifies files) |
 | `make format` | Applies Ruff fixes and formatting |
@@ -61,11 +62,17 @@ uv run --locked ruff format --check src tests
 
 There are two kinds of tests, and they are not interchangeable.
 
-**Offline tests** need no database and no credentials:
+**Offline tests** need no database and no credentials. pytest (from the locked
+`test` dependency group) is the runner; the tests are plain `unittest` test cases,
+so the standard-library runner works too.
 
 ```sh
-make test    # or: uv run --locked python -m unittest discover -s tests
+make test             # uv run --locked pytest tests
+make test-unittest    # uv run --locked python -m unittest discover -s tests
 ```
+
+pytest collects only `tests/test_*.py`. The live smoke test below is never
+collected, so a pytest run is not a substitute for it.
 
 **The live smoke test** (`tests/live_smoke.py`) runs Django migrations, CRUD, an
 atomic rollback and a read-only account check against a real CUBRID server.
@@ -94,12 +101,13 @@ docker rm -f django-cubrid-smoke
 ## Continuous integration
 
 `.github/workflows/ci.yml` checks that `uv.lock` is current, runs the Ruff lint
-and format checks, builds the wheel and
-sdist with `uv build`, installs the **built wheel** with the locked runtime
-dependencies into a separate environment, confirms that the module is imported
-from that installation rather than from `src/`, and then runs the offline tests
-and the live smoke test against the pinned CUBRID 11.4.7 image. Keep that
-installed-wheel guarantee when you change the workflow.
+and format checks, builds the wheel and sdist with `uv build`, and installs the
+**built wheel** with the locked runtime dependencies and the `test` group into a
+separate environment. It confirms that the module is imported from that
+installation rather than from `src/`, checks that pytest and unittest collect the
+same offline tests, runs the offline tests with both runners, and runs the live
+smoke test against the pinned CUBRID 11.4.7 image. Keep that installed-wheel
+guarantee when you change the workflow.
 
 ## Pull requests
 

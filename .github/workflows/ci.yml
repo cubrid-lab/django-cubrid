@@ -47,11 +47,12 @@ jobs:
           uv build
           ls dist/*.whl dist/*.tar.gz
       # The tests run against the built wheel in its own environment, never against
-      # src/ or an editable install. Runtime dependencies come from the lock.
+      # src/ or an editable install. Runtime dependencies and the test runner (the
+      # locked test group) come from the lock; lint tools are not installed here.
       - name: Install the wheel into a clean environment
         run: |
           uv venv "$RUNNER_TEMP/wheel-env"
-          uv export --locked --no-default-groups --no-emit-project \
+          uv export --locked --no-default-groups --group test --no-emit-project \
             --format requirements-txt --output-file "$RUNNER_TEMP/requirements.txt"
           uv pip install --python "$RUNNER_TEMP/wheel-env/bin/python" \
             --require-hashes -r "$RUNNER_TEMP/requirements.txt"
@@ -77,7 +78,42 @@ jobs:
               assert not json.loads(direct_url).get("dir_info", {}).get("editable"), direct_url
           print("django_pycubrid imported from", module)
           PY
-      - name: Run unit tests
+      # pytest and unittest must see exactly the same offline tests, and neither may
+      # collect tests/live_smoke.py.
+      - name: Compare pytest and unittest test collection
+        run: |
+          "$TEST_PYTHON" - <<'PY'
+          import subprocess
+          import sys
+          import unittest
+
+
+          def ids(suite):
+              for test in suite:
+                  if isinstance(test, unittest.TestSuite):
+                      yield from ids(test)
+                  else:
+                      yield test.id()
+
+
+          unittest_ids = sorted(ids(unittest.defaultTestLoader.discover("tests")))
+          collected = subprocess.run(
+              [sys.executable, "-m", "pytest", "--collect-only", "-q", "tests"],
+              capture_output=True, text=True, check=True,
+          ).stdout
+          pytest_ids = sorted(
+              line.removeprefix("tests/").replace(".py::", ".").replace("::", ".")
+              for line in collected.splitlines()
+              if "::" in line
+          )
+          print(f"unittest: {len(unittest_ids)} tests, pytest: {len(pytest_ids)} tests")
+          assert unittest_ids, "no tests collected"
+          assert unittest_ids == pytest_ids, (unittest_ids, pytest_ids)
+          assert not any("live_smoke" in test for test in pytest_ids)
+          PY
+      - name: Run unit tests with pytest
+        run: '"$TEST_PYTHON" -m pytest tests'
+      - name: Run unit tests with unittest
         run: '"$TEST_PYTHON" -m unittest discover -s tests'
       - name: Start CUBRID 11.4.7
         run: |
