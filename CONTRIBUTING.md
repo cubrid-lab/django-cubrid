@@ -1,0 +1,108 @@
+# Contributing to django-cubrid
+
+django-cubrid is an experimental Django 5.2 ORM backend for CUBRID built on
+[pycubrid](https://github.com/cubrid-lab/pycubrid). The package name is
+`django-pycubrid` and the backend module, used as `ENGINE`, is `django_pycubrid`.
+
+## Who works on what
+
+The project is in its bootstrap phase. Issues that say **Maintainer-owned
+bootstrap task** are implemented and validated by the core team and are not open
+for outside implementation. Once that baseline is in place, maintainers will
+publish small community tasks separately, intended for human-led contributors.
+
+- Only pick up an issue that a maintainer has explicitly opened to contributors.
+- Ask on the issue before you start larger work, so effort isn't duplicated.
+- The project uses no lifecycle labels and no automatic assignment. A maintainer
+  assigns an issue by hand when someone takes it.
+
+## Development setup
+
+Use [uv](https://docs.astral.sh/uv/) 0.12.17 (the version the other CUBRID Lab
+Python projects pin) and the committed `uv.lock`.
+
+```sh
+uv --version                      # uv 0.12.17
+uv lock --check                   # the lock must match pyproject.toml
+uv sync --locked --python 3.12    # creates .venv from the lock
+```
+
+When you change dependencies in `pyproject.toml`, run `uv lock` and commit the
+updated `uv.lock` in the same pull request. Don't widen or narrow the public
+dependency bounds as a side effect of another change.
+
+## Tests
+
+There are two kinds of tests, and they are not interchangeable.
+
+**Offline tests** need no database and no credentials:
+
+```sh
+uv run --locked python -m unittest discover -s tests
+```
+
+**The live smoke test** (`tests/live_smoke.py`) runs Django migrations, CRUD, an
+atomic rollback and a read-only account check against a real CUBRID server.
+
+- It needs an **empty, disposable** database. It provisions fixtures as `dba`,
+  creates and drops a user, and leaves Django's `django_migrations` table behind,
+  so use a fresh database for every run. Never point it at a shared or
+  production database.
+- Pass connection settings through the environment (`CUBRID_DATABASE`,
+  `CUBRID_PASSWORD`, and optionally `CUBRID_HOST` and `CUBRID_PORT`). Never commit
+  credentials.
+
+A throwaway container with the same image CI uses:
+
+```sh
+docker run --rm --detach --name django-cubrid-smoke \
+  --publish 127.0.0.1:33000:33000 --env CUBRID_DB=django_smoke \
+  cubrid/cubrid:11.4@sha256:a8c8792f8092cb4ddf200cf0ab1bb6caac164194d9aec9d6ff2a828c3ec1b604
+# wait until the server accepts connections, then:
+CUBRID_DATABASE=django_smoke CUBRID_PASSWORD='' uv run --locked python tests/live_smoke.py
+docker rm -f django-cubrid-smoke
+```
+
+## Continuous integration
+
+`.github/workflows/ci.yml` checks that `uv.lock` is current, builds the wheel and
+sdist with `uv build`, installs the **built wheel** with the locked runtime
+dependencies into a separate environment, confirms that the module is imported
+from that installation rather than from `src/`, and then runs the offline tests
+and the live smoke test against the pinned CUBRID 11.4.7 image. Keep that
+installed-wheel guarantee when you change the workflow.
+
+## Pull requests
+
+- One issue per pull request, linked with `Closes #N`.
+- Titles follow Conventional Commits, as in the other CUBRID Lab projects:
+  `type: description` or `type(scope): description`, where type is one of `feat`,
+  `fix`, `docs`, `test`, `perf`, `refactor`, `ci`, `build`, `chore`, `style` or
+  `revert`.
+- Say in the description what you ran locally (offline tests, live smoke, build)
+  and what you could not run.
+- CI must pass on the final head commit of the pull request. A result from an
+  earlier commit does not count.
+- Changes to CI workflows, dependencies or `uv.lock`, connection and transaction
+  handling, and generated SQL need review by a maintainer other than the author.
+  No one approves their own pull request, and required checks are not bypassed.
+
+## Support claims
+
+Only describe support that a test or a final-head CI run shows. Today CI
+exercises Python 3.12, Django 5.2 and CUBRID 11.4.7. Mark anything else as
+planned or unverified.
+
+## Releases
+
+Nothing is published to PyPI yet. Versioning, tagging and publishing are done by
+maintainers only; pull requests don't add release automation or bump the version.
+
+## References
+
+- [Django 5.2 database backend base classes](https://github.com/django/django/tree/stable/5.2.x/django/db/backends/base)
+  and the [upstream test suite](https://github.com/django/django/tree/stable/5.2.x/tests)
+  define the backend contract. Use focused upstream test groups as features are added.
+- [pycubrid](https://github.com/cubrid-lab/pycubrid) and
+  [sqlalchemy-cubrid](https://github.com/cubrid-lab/sqlalchemy-cubrid) show the
+  CUBRID Lab conventions for tooling, CI and documentation.
