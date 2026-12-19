@@ -10,6 +10,9 @@ Two changes from Django's compilers:
   for an UPDATE or DELETE with an uncorrelated ``IN (SELECT ...)`` the cached plan
   kept the subquery's result from its first run: a later statement with other
   constants changed the rows the earlier one chose. SELECT statements aren't affected.
+  The hint goes on every UPDATE or DELETE with a subquery, not only on ``IN (SELECT
+  ...)``: telling the safe forms apart isn't worth the risk, and it costs only the
+  plan cache for those statements.
 """
 
 from __future__ import annotations
