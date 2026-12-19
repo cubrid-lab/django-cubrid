@@ -18,7 +18,7 @@ if not settings.configured:
 
 from django.db import connections
 
-from django_pycubrid.base import Cursor
+from django_pycubrid.base import Cursor, CursorDebugWrapper
 from django_pycubrid.operations import sql_literal
 
 
@@ -113,7 +113,7 @@ class LastExecutedQueryTests(TestCase):
 
 
 class ExecutedStatementTests(TestCase):
-    """The statement the cursor executed is reported, not the one Django started with.
+    """The debug log shows the statement the cursor ran, after execute wrappers.
 
     Django captures the SQL for connection.queries before execute wrappers run, as
     the upstream test backends.base.test_base.ExecuteWrapperTests.test_wrapper_debug
@@ -121,32 +121,57 @@ class ExecutedStatementTests(TestCase):
     """
 
     def setUp(self):
-        self.ops = connections["default"].ops
+        self.db = connections["default"]
+        self.db.queries_log.clear()
+        self.driver = Mock()
+        self.cursor = self.db.make_debug_cursor(Cursor(self.driver))
 
-    def test_reports_the_statement_the_cursor_executed(self):
-        cursor = Cursor(Mock())
-        cursor.execute("/* My comment */ SELECT %s", [1])
-        self.assertEqual(
-            self.ops.last_executed_query(cursor, "SELECT %s", [1]), "/* My comment */ SELECT 1"
-        )
-        cursor.execute("SELECT '100%'")
-        self.assertEqual(self.ops.last_executed_query(cursor, "SELECT 2", None), "SELECT '100%'")
+    def logged(self):
+        return self.db.queries_log[-1]["sql"]
 
-    def test_without_an_executed_statement_the_arguments_are_used(self):
-        cursor = Cursor(Mock())
-        self.assertEqual(self.ops.last_executed_query(cursor, "SELECT %s", [2]), "SELECT 2")
+    def test_the_debug_cursor_is_the_backends(self):
+        self.assertIsInstance(self.cursor, CursorDebugWrapper)
 
-    def test_a_statement_is_reported_once(self):
-        # A wrapper can stop a later execute() before it reaches the cursor; Django
-        # still reports that call, which must not show the earlier statement.
+    def test_logs_the_statement_a_wrapper_changed(self):
+        def comment(execute, sql, params, many, context):
+            return execute(f"/* My comment */ {sql}", [*params, 2], many, context)
+
+        with self.db.execute_wrapper(comment):
+            self.cursor.execute("SELECT %s, %s", [1])
+        self.driver.execute.assert_called_once_with("/* My comment */ SELECT ?, ?", [1, 2])
+        self.assertEqual(self.logged(), "/* My comment */ SELECT 1, 2")
+        self.cursor.execute("SELECT '100%'")
+        self.assertEqual(self.logged(), "SELECT '100%'")
+
+    def test_a_call_that_never_reached_the_cursor_logs_its_own_sql(self):
+        class Blocked(Exception):
+            pass
+
+        def block(execute, sql, params, many, context):
+            raise Blocked
+
+        self.cursor.execute("SELECT %s", [1])
+        with self.db.execute_wrapper(block), self.assertRaises(Blocked):
+            self.cursor.execute("SELECT %s", [2])
+        self.assertEqual(self.logged(), "SELECT 2")
+
+    def test_parameters_changed_after_execute_are_not_logged(self):
+        def mutate(execute, sql, params, many, context):
+            result = execute(sql, params, many, context)
+            params[0] = bytearray(b"b")
+            return result
+
+        with self.db.execute_wrapper(mutate):
+            self.cursor.execute("SELECT %s", [bytearray(b"a")])
+        self.assertEqual(self.logged(), "SELECT X'61'")
+
+    def test_reading_the_statement_leaves_it_in_place(self):
+        self.cursor.execute("SELECT %s", [1])
+        ops = self.db.ops
+        self.assertEqual(ops.last_executed_query(self.cursor.cursor, "SELECT 9", None), "SELECT 1")
+        self.assertEqual(ops.last_executed_query(self.cursor.cursor, "SELECT 9", None), "SELECT 1")
+
+    def test_without_the_debug_cursor_the_arguments_are_rendered(self):
         cursor = Cursor(Mock())
         cursor.execute("SELECT %s", [1])
-        self.assertEqual(self.ops.last_executed_query(cursor, "SELECT %s", [1]), "SELECT 1")
-        self.assertEqual(self.ops.last_executed_query(cursor, "SELECT %s", [2]), "SELECT 2")
-
-    def test_parameters_changed_after_execute_are_not_reported(self):
-        cursor = Cursor(Mock())
-        params = [1]
-        cursor.execute("SELECT %s", params)
-        params[0] = 2
-        self.assertEqual(self.ops.last_executed_query(cursor, "SELECT %s", params), "SELECT 1")
+        self.assertEqual(self.db.ops.last_executed_query(cursor, "SELECT %s", [2]), "SELECT 2")
