@@ -8,19 +8,18 @@ declared without measurement or not supported yet. There is no public release ye
 
 | Component | Declared in `pyproject.toml` | Verified in CI | Locked for development (`uv.lock`) |
 |---|---|---|---|
-| Python | `>=3.11` | 3.12 (3.12.16 on GitHub-hosted Ubuntu) | not pinned; contributors use `--python 3.12` |
+| Python | `>=3.11` | 3.11, 3.12, 3.13 (each runs the full job, live checks included) | not pinned; contributors use `--python 3.12` |
 | Django | `>=5.2,<5.3` | 5.2.20 | 5.2.20 |
 | pycubrid | `>=1.18,<2` | 1.18.0 | 1.18.0 |
 | CUBRID server | 11.4 (`DatabaseFeatures.minimum_database_version`) | 11.4.7.1995, image `cubrid/cubrid:11.4@sha256:a8c8792f…` | — |
 
-Python 3.11 and 3.13 are declared but not run in CI yet (#23). Other CUBRID releases
-are untested.
+Python 3.14 and other CUBRID releases are untested.
 
-**Evidence:** CI run [50426045739](https://github.com/cubrid-lab/django-cubrid/actions/runs/50426045739)
-on commit `5e862fd` installed the built wheel with the locked dependencies on
-CPython 3.12.16, ran the offline tests and printed `PASS: CUBRID 11.4.7.1995` from
-`tests/live_smoke.py`. The same workflow runs on every pull request; check the
-final-head run before relying on this table.
+**Evidence:** CI run [50427939278](https://github.com/cubrid-lab/django-cubrid/actions/runs/50427939278)
+on commit `602209f` ran the job on CPython 3.11, 3.12 and 3.13. Each one installed
+the built wheel with the locked dependencies, ran the offline tests and printed
+`PASS: CUBRID 11.4.7.1995` from `tests/live_smoke.py`. The same workflow runs on
+every pull request; check the final-head run before relying on this table.
 
 ## ORM features
 

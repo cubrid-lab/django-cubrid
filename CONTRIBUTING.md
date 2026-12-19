@@ -138,14 +138,19 @@ docker rm -f django-cubrid-smoke
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` checks that `uv.lock` is current, runs the Ruff lint
-and format checks and mypy, builds the wheel and sdist with `uv build`, and installs the
-**built wheel** with the locked runtime dependencies and the `test` group into a
-separate environment. It confirms that the module is imported from that
-installation rather than from `src/`, checks that pytest and unittest collect the
-same offline tests, runs the offline tests with both runners, and runs the live
-test-runner check and the live smoke test against the pinned CUBRID 11.4.7 image. Keep that installed-wheel
-guarantee when you change the workflow.
+`.github/workflows/ci.yml` runs one job per supported Python version (3.11, 3.12
+and 3.13). Each job:
+
+1. checks that `uv.lock` is current (and, on 3.12 only, runs Ruff and mypy);
+2. builds the wheel and sdist with `uv build`;
+3. installs the **built wheel** with the locked runtime dependencies and the `test`
+   group into a separate environment, and confirms that the module comes from that
+   installation, not from `src/`, on the expected Python version;
+4. checks that pytest and unittest collect the same offline tests, then runs both;
+5. runs the live test-runner check and the live smoke test against the pinned
+   CUBRID 11.4.7 image.
+
+Keep that installed-wheel guarantee when you change the workflow.
 
 ## Pull requests
 
@@ -165,7 +170,7 @@ guarantee when you change the workflow.
 ## Support claims
 
 Only describe support that a test or a final-head CI run shows. Today CI
-exercises Python 3.12, Django 5.2 and CUBRID 11.4.7. Mark anything else as
+exercises Python 3.11, 3.12 and 3.13 with Django 5.2 and CUBRID 11.4.7. Mark anything else as
 planned or unverified.
 
 ## Releases
