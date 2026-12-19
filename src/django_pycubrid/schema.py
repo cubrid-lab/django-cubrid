@@ -5,7 +5,10 @@ from typing import Any
 
 from django.db import NotSupportedError
 from django.db.backends.base.schema import BaseDatabaseSchemaEditor
+from django.db.backends.ddl_references import Statement
 from django.db.models import Field, Model
+
+from .introspection import fold_identifier
 
 
 class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
@@ -33,6 +36,22 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
             raise NotSupportedError(f"CUBRID has no mapping for {field.get_internal_type()}.")
         return column
 
+    def alter_db_table(self, model: type[Model], old_db_table: str, new_db_table: str) -> None:
+        # Django's ignores_table_name_case check compares with str.lower(), but CUBRID
+        # folds only ASCII letters: "Èabc" and "èabc" are two tables.
+        if fold_identifier(old_db_table) == fold_identifier(new_db_table):
+            return
+        self.execute(
+            self.sql_rename_table
+            % {
+                "old_table": self.quote_name(old_db_table),
+                "new_table": self.quote_name(new_db_table),
+            }
+        )
+        for sql in self.deferred_sql:
+            if isinstance(sql, Statement):
+                sql.rename_table_references(old_db_table, new_db_table)
+
     def _alter_field(
         self,
         model: type[Model],
@@ -45,7 +64,7 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
         strict: bool = False,
     ) -> None:
         if old_field.column != new_field.column and (
-            old_field.column.lower() == new_field.column.lower()
+            fold_identifier(old_field.column) == fold_identifier(new_field.column)
         ):
             # CUBRID stores identifiers in lower case and rejects renaming a column to
             # its own name in another case ("has already been used"); it is the same
