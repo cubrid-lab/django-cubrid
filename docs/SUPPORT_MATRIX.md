@@ -60,13 +60,14 @@ Status values:
 | Queries | Window functions, `INTERSECT`, `EXCEPT` | Not supported (feature flags off) | — |
 | Transactions | `transaction.atomic()` rollback, checked from a new connection | Verified | `tests/live_smoke.py` |
 | Transactions | `transaction.atomic()` commit, checked from a new connection | Verified | `tests/live_smoke.py` |
-| Transactions | Savepoints, nested `atomic()` | Not supported (`uses_savepoints = False`) | #19 |
+| Transactions | Nested `atomic()`, `transaction.savepoint()` / `savepoint_rollback()`, recovery after a database error inside a savepoint | Verified | `tests/live_smoke.py` (`check_savepoints`), `SavepointSqlTests` |
+| Transactions | Releasing savepoints | Not supported by CUBRID (no `RELEASE SAVEPOINT`); `savepoint_commit()` is a no-op and savepoints last until the transaction ends | `SavepointSqlTests` |
 | Time zones | `USE_TZ = True` with naive `DATETIME` columns, converted in Python | Declared | `DatabaseOperations` converters |
 | Time zones | Database time zone support | Not supported (`supports_timezones = False`) | — |
 | Accounts | Unmanaged model read through a synonym by a `SELECT`-only account; `UPDATE` denied | Verified | `tests/live_smoke.py` |
 | Introspection | `get_table_list` (`table_names()`) | Verified | `tests/live_smoke.py` |
 | Introspection | Columns, keys, constraints, relations, `inspectdb` | Not supported | #21 |
-| Management | `manage.py test` with a pre-created, empty `TEST.NAME` database; `--keepdb`; teardown drops only Django's tables | Verified with `TransactionTestCase` | `tests/live_test_runner.py`, `tests/test_creation.py` |
+| Management | `manage.py test` with a pre-created, empty `TEST.NAME` database; `--keepdb`; teardown drops only Django's tables | Verified with `TransactionTestCase` and `TestCase` | `tests/live_test_runner.py`, `tests/test_creation.py` |
 | Management | `manage.py test --parallel` | Not supported (databases can't be cloned) | — |
 | Management | `flush` command and `TransactionTestCase` table flushing (`DELETE FROM` per table) | Verified | `tests/live_test_runner.py` |
 | Management | `manage.py dbshell` | Not supported | #22 |

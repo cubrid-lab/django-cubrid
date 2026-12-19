@@ -9,6 +9,39 @@ from django.core.management import call_command
 from django.db import DatabaseError, connection, connections, transaction
 
 
+def check_savepoints(Item):
+    """Nested atomic blocks and explicit savepoints roll back only their own work."""
+    from django.db import IntegrityError, connection, transaction
+
+    class InnerFailure(Exception):
+        pass
+
+    with transaction.atomic():
+        outer = Item.objects.create(name="outer", count=1)
+        try:
+            with transaction.atomic():
+                Item.objects.create(name="inner rolled back", count=2)
+                raise InnerFailure
+        except InnerFailure:
+            pass
+        with transaction.atomic():
+            Item.objects.create(name="inner kept", count=3)
+        # A database error inside a savepoint leaves the outer transaction usable.
+        try:
+            with transaction.atomic():
+                Item.objects.create(pk=outer.pk, name="duplicate key", count=4)
+        except IntegrityError:
+            pass
+        sid = transaction.savepoint()
+        Item.objects.create(name="explicit savepoint", count=5)
+        transaction.savepoint_rollback(sid)
+        Item.objects.create(name="after savepoint", count=6)
+    connection.close()
+    names = set(Item.objects.values_list("name", flat=True))
+    assert names == {"outer", "inner kept", "after savepoint"}, names
+    Item.objects.all().delete()
+
+
 def check_lookups(Item):
     """Pattern, regex and comparison lookups against rows that contain wildcards."""
     from django.db.models import CharField, Value
@@ -264,6 +297,7 @@ def main():
         item.delete()
         assert not Item.objects.exists()
 
+        check_savepoints(Item)
         check_lookups(Item)
         check_dates(Event)
 

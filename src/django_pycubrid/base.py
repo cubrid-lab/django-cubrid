@@ -144,6 +144,18 @@ class DatabaseWrapper(BaseDatabaseWrapper):
         with self.wrap_database_errors:
             self.connection.autocommit = autocommit
 
+    def _savepoint_commit(self, sid: str) -> None:
+        # CUBRID has no RELEASE SAVEPOINT; a savepoint lives until the transaction ends.
+        # Record a placeholder, as Django's Oracle backend does, so query counts match
+        # backends that do release savepoints.
+        if self.queries_logged:
+            self.queries_log.append(
+                {
+                    "sql": f"-- RELEASE SAVEPOINT {self.ops.quote_name(sid)} (faked)",
+                    "time": "0.000",
+                }
+            )
+
     def is_usable(self) -> bool:
         try:
             usable: bool = self.connection.ping(reconnect=False)
