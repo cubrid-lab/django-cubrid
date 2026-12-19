@@ -12,10 +12,11 @@ if not settings.configured:
     )
     django.setup()
 
+from django.core.management.color import no_style
 from django.db import NotSupportedError, connections, models
 
 from django_pycubrid.introspection import FieldInfo, fold_identifier
-from django_pycubrid.operations import flush_order
+from django_pycubrid.operations import cascade_tables, flush_order
 
 
 class Shelf(models.Model):
@@ -366,3 +367,78 @@ class FlushOrderTests(TestCase):
     def test_not_null_cycle_falls_back_to_name_order(self):
         keys = [("a", "b_id", "b", False), ("b", "a_id", "a", False)]
         self.assertEqual(flush_order(["b", "a"], keys), (["a", "b"], []))
+
+
+class CascadeTablesTests(TestCase):
+    def test_no_referencing_tables(self):
+        self.assertEqual(cascade_tables(["writer"], [("book", "shelf")]), [])
+
+    def test_referencing_tables_are_found_transitively(self):
+        edges = [("book", "writer"), ("review", "book"), ("other", "shelf")]
+        self.assertEqual(cascade_tables(["Writer"], edges), ["book", "review"])
+
+    def test_tables_in_the_set_and_cycles_are_not_repeated(self):
+        edges = [("book", "writer"), ("writer", "book"), ("note", "note"), ("note", "book")]
+        self.assertEqual(cascade_tables(["writer", "book"], edges), ["note"])
+
+
+class SqlFlushTests(TestCase):
+    """Statements sql_flush generates, with the catalog lookups replaced."""
+
+    edges = [("book", "writer"), ("review", "book"), ("unrelated", "shelf")]
+
+    def flush_keys(self, tables):
+        keys = [
+            ("book", "author_id", "writer", False),
+            ("review", "book_id", "book", True),
+            ("unrelated", "shelf_id", "shelf", False),
+        ]
+        names = {table.lower(): table for table in tables}
+        return [
+            (names[table], column, names[target], nullable)
+            for table, column, target, nullable in keys
+            if table in names and target in names
+        ]
+
+    def sql_flush(self, tables, **kwargs):
+        connection = connections["default"]
+        introspection = connection.introspection
+        with (
+            mock.patch.object(introspection, "_foreign_key_edges", return_value=self.edges) as e,
+            mock.patch.object(introspection, "_flush_foreign_keys", side_effect=self.flush_keys),
+        ):
+            statements = connection.ops.sql_flush(no_style(), tables, **kwargs)
+        return statements, e.called
+
+    def test_without_cascade_only_the_given_tables_are_emptied(self):
+        statements, looked_up = self.sql_flush(["writer"])
+        self.assertEqual(statements, ['DELETE FROM "writer"'])
+        self.assertFalse(looked_up)
+
+    def test_cascade_empties_referencing_tables_first(self):
+        statements, _ = self.sql_flush(["writer"], allow_cascade=True)
+        self.assertEqual(
+            statements,
+            ['DELETE FROM "review"', 'DELETE FROM "book"', 'DELETE FROM "writer"'],
+        )
+
+    def test_cascade_with_no_tables_does_nothing(self):
+        self.assertEqual(self.sql_flush([], allow_cascade=True), ([], False))
+
+
+class ForeignKeyEdgeOwnerTests(TestCase):
+    """A cascade follows only keys into tables that the connected user owns."""
+
+    def test_keys_into_another_owners_table_are_ignored(self):
+        introspection = connections["default"].introspection
+        cursor = mock.MagicMock()
+        cursor.fetchall.return_value = [("note",), ("memo",)]
+        cursor.fetchone.return_value = ("dba",)
+        cursor.__enter__.return_value = cursor
+        targets = {"note": ["other.writer"], "memo": ["dba.writer", "writer"]}
+        with (
+            mock.patch.object(introspection.connection, "cursor", return_value=cursor),
+            mock.patch.object(introspection, "_referenced_tables", side_effect=targets.get),
+        ):
+            edges = introspection._foreign_key_edges()
+        self.assertEqual(edges, [("memo", "writer")])

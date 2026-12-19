@@ -29,6 +29,12 @@ class FieldInfo(NamedTuple):
 _TEXT_LENGTH = 1073741823
 
 
+def _owner(name: str) -> str | None:
+    """The lower-case owner of an owner.table name, or None when it isn't qualified."""
+    owner, dot, _ = name.rpartition(".")
+    return owner.lower() if dot else None
+
+
 def _unqualified(name: str) -> str:
     """Catalog results name tables as owner.table; Django uses the bare name."""
     return name.rsplit(".", 1)[-1]
@@ -192,6 +198,36 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
             constraints[name]["columns"].append(column)
             constraints[name]["orders"].append(order)
         return constraints
+
+    def _foreign_key_edges(self) -> list[tuple[str, str]]:
+        """(table, referenced table) in lower case for every foreign key of the user."""
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT DISTINCT class_name FROM db_index WHERE is_foreign_key = 'YES' "
+                "AND owner_name = CURRENT_USER"
+            )
+            referencing = sorted(name.lower() for (name,) in cursor.fetchall())
+            cursor.execute("SELECT LOWER(CURRENT_USER)")
+            (owner,) = cursor.fetchone()
+        # A cascade empties every table on these edges, so keep only keys whose
+        # referenced table belongs to the connected user too; another owner's
+        # same-named table must never pull this user's tables into a flush.
+        return sorted(
+            {
+                (table, _unqualified(target).lower())
+                for table in referencing
+                for target in self._referenced_tables(table)
+                if _owner(target) in (None, owner)
+            }
+        )
+
+    def _referenced_tables(self, table_name: str) -> list[str]:
+        """Referenced tables of table_name's foreign keys, owner-qualified when known."""
+        self.connection.ensure_connection()
+        driver = self.connection.connection
+        packet = driver.get_schema_info(CCISchemaType.IMPORTED_KEYS, table_name)
+        rows = driver.fetch_schema_info(packet)
+        return [row[0] for row in rows if _unqualified(row[2]) == table_name]
 
     def _flush_foreign_keys(self, tables: Sequence[str]) -> list[tuple[str, str, str, bool]]:
         """(table, column, referenced table, column is nullable) for keys among tables."""
