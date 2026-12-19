@@ -47,7 +47,9 @@ class DatabaseFeatures(BaseDatabaseFeatures):
     # EXISTS(...) can't be selected or compared as a value, so Django wraps it in
     # CASE WHEN, as it does for Oracle.
     supports_boolean_expr_in_select_clause = False
-    # DurationField is stored as BIGINT microseconds.
+    # DurationField is stored as BIGINT microseconds; DatabaseOperations.subtract_temporals()
+    # returns microseconds for DateTimeField, DateField and TimeField differences.
+    supports_temporal_subtraction = True
     introspected_field_types = {
         **BaseDatabaseFeatures.introspected_field_types,
         "DurationField": "BigIntegerField",
@@ -82,9 +84,4 @@ class DatabaseFeatures(BaseDatabaseFeatures):
         # A foreign key's index is reported as the foreign key constraint, not as a
         # separate index entry.
         "introspection.tests.IntrospectionTests.test_get_constraints_indexes_orders",
-        # Arithmetic between DateTimeFields, and Coalesce of a Python date or time
-        # with a column, aren't implemented yet.
-        "aggregation.tests.AggregateTestCase.test_aggregation_default_using_duration_from_database",
-        "aggregation.tests.AggregateTestCase.test_aggregation_default_using_date_from_python",
-        "aggregation.tests.AggregateTestCase.test_aggregation_default_using_time_from_python",
     }

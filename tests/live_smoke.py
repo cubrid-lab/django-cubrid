@@ -242,6 +242,80 @@ def check_dates(Event):
     Event.objects.all().delete()
 
 
+def check_durations(Span):
+    """Duration and datetime arithmetic: DurationField is BIGINT microseconds."""
+    from datetime import date, datetime, time, timedelta
+    from zoneinfo import ZoneInfo
+
+    from django.db.models import DurationField, ExpressionWrapper, F, Sum, Value
+    from django.db.models.functions import Now
+
+    utc = ZoneInfo("UTC")
+    start = datetime(2024, 1, 1, 10, 0, 0, 250000, tzinfo=utc)
+    span = Span.objects.create(
+        start=start,
+        end=datetime(2024, 1, 2, 12, 30, 0, 750000, tzinfo=utc),
+        day=date(2024, 1, 1),
+        at=time(23, 30),
+        length=timedelta(hours=1, minutes=30),
+    )
+    row = Span.objects.annotate(
+        elapsed=F("end") - F("start"),
+        later=F("start") + timedelta(days=1, milliseconds=500),
+        later_by_column=F("start") + F("length"),
+        earlier_by_column=F("start") - F("length"),
+        column_first=F("length") + F("start"),
+        day_later=F("day") + timedelta(hours=36),
+        at_later=F("at") + timedelta(hours=1),
+        at_earlier=F("at") - F("length"),
+        days=F("day") - Value(date(2023, 12, 25)),
+        hours=F("at") - Value(time(20, 0)),
+        double=ExpressionWrapper(F("length") * 2, output_field=DurationField()),
+        scaled=ExpressionWrapper(F("length") / 2.5, output_field=DurationField()),
+        age=Now() - F("start"),
+    ).get(pk=span.pk)
+    expected = {
+        "elapsed": timedelta(days=1, hours=2, minutes=30, milliseconds=500),
+        "later": datetime(2024, 1, 2, 10, 0, 0, 750000, tzinfo=utc),
+        "later_by_column": datetime(2024, 1, 1, 11, 30, 0, 250000, tzinfo=utc),
+        "earlier_by_column": datetime(2024, 1, 1, 8, 30, 0, 250000, tzinfo=utc),
+        "column_first": datetime(2024, 1, 1, 11, 30, 0, 250000, tzinfo=utc),
+        # A date plus a duration is a datetime, as on Django's other backends.
+        "day_later": datetime(2024, 1, 2, 12, 0, tzinfo=utc),
+        # TIME arithmetic wraps around midnight.
+        "at_later": time(0, 30),
+        "at_earlier": time(22, 0),
+        "days": timedelta(days=7),
+        "hours": timedelta(hours=3, minutes=30),
+        "double": timedelta(hours=3),
+        "scaled": timedelta(minutes=36),
+    }
+    for name, value in expected.items():
+        assert getattr(row, name) == value, (name, getattr(row, name), value)
+    assert row.age > timedelta(days=365), row.age
+
+    # Filters and updates with duration arithmetic on both sides.
+    spans = Span.objects.filter(pk=span.pk)
+    assert spans.filter(end__gt=F("start") + F("length")).exists()
+    assert not spans.filter(end__lt=F("start") + F("length")).exists()
+    assert spans.filter(length__lt=F("end") - F("start")).exists()
+    assert spans.filter(start__lt=Value(start) + timedelta(milliseconds=1)).exists()
+    assert not spans.filter(start__lt=Value(start) - timedelta(milliseconds=1)).exists()
+    # Durations past 2**31 milliseconds (about 24.8 days), e.g. "the last 40 days".
+    assert spans.filter(start__gt=Value(start) - timedelta(days=40)).exists()
+    assert not spans.filter(start__gt=Value(start) + timedelta(days=40)).exists()
+    assert spans.filter(start__lt=F("end") + timedelta(days=400)).exists()
+    spans.update(end=F("end") + timedelta(hours=1), length=F("length") + timedelta(minutes=5))
+    span.refresh_from_db()
+    assert span.end == datetime(2024, 1, 2, 13, 30, 0, 750000, tzinfo=utc), span.end
+    assert span.length == timedelta(hours=1, minutes=35), span.length
+
+    # Sum of no rows falls back to a default computed in the database.
+    empty = Span.objects.filter(pk=-1).aggregate(total=Sum("length", default=Now() - Now()))
+    assert empty["total"] == timedelta(0), empty
+    span.delete()
+
+
 def check_field_types(Typed):
     """Every mapped field type round-trips, including NULL and boundary values."""
     from datetime import timedelta
@@ -756,7 +830,13 @@ def main():
         "PASSWORD": os.environ["CUBRID_PASSWORD"],
     }
     settings.configure(
-        INSTALLED_APPS=["smoke_app", "smoke_relations", "smoke_case", "smoke_tofield"],
+        INSTALLED_APPS=[
+            "smoke_app",
+            "smoke_durations",
+            "smoke_relations",
+            "smoke_case",
+            "smoke_tofield",
+        ],
         DEFAULT_AUTO_FIELD="django.db.models.BigAutoField",
         USE_TZ=True,
         TIME_ZONE="UTC",
@@ -768,6 +848,7 @@ def main():
     django.setup()
 
     from smoke_app.models import Book, Category, Event, ExistingItem, Item, Typed, Writer
+    from smoke_durations.models import Span
 
     if connection.introspection.table_names():
         raise RuntimeError("The smoke test requires an empty, disposable database.")
@@ -780,6 +861,7 @@ def main():
         call_command("migrate", "smoke_app", "0004", interactive=False)
         seed_before_schema_changes()
         call_command("migrate", "smoke_app", interactive=False)
+        call_command("migrate", "smoke_durations", interactive=False)
         call_command("migrate", "smoke_relations", interactive=False)
 
         item = Item.objects.create(name="O'Reilly", count=1)
@@ -808,6 +890,7 @@ def main():
         check_lookups(Item)
         check_dates(Event)
         check_field_types(Typed)
+        check_durations(Span)
         check_schema(Writer, Book)
         check_flush(Writer, Book, Category)
         check_relations()
@@ -864,6 +947,7 @@ def main():
             with connection.cursor() as cursor:
                 cursor.execute("DROP TABLE django_pycubrid_existing")
 
+        call_command("migrate", "smoke_durations", "zero", interactive=False)
         call_command("migrate", "smoke_relations", "zero", interactive=False)
         call_command("migrate", "smoke_app", "zero", interactive=False)
         tables = connection.introspection.table_names()
@@ -872,6 +956,7 @@ def main():
         assert Typed._meta.db_table not in tables
         assert not {Writer._meta.db_table, Book._meta.db_table, "smoke_app_author"} & set(tables)
         assert Category._meta.db_table not in tables
+        assert Span._meta.db_table not in tables
         assert not [t for t in tables if t.startswith("smoke_relations_")], tables
         print("PASS: CUBRID", ".".join(map(str, connection.get_database_version())))
     finally:

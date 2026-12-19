@@ -22,6 +22,7 @@ follow [CONTRIBUTING.md](CONTRIBUTING.md); everything there applies to agents to
 | `src/django_pycubrid/operations.py` | `DatabaseOperations` (quoting, value adaptation, converters) |
 | `src/django_pycubrid/introspection.py` | `DatabaseIntrospection` |
 | `src/django_pycubrid/schema.py` | `DatabaseSchemaEditor` |
+| `src/django_pycubrid/compiler.py` | SQL compilers; mark operand types in duration expressions |
 | `tests/test_connection.py` | Offline characterization of connection settings, autocommit and `is_usable` |
 | `tests/test_backend.py` | Offline unit tests (no database), `unittest.TestCase` classes run by pytest |
 | `tests/live_smoke.py` | Live test against a disposable CUBRID database |
@@ -31,6 +32,7 @@ follow [CONTRIBUTING.md](CONTRIBUTING.md); everything there applies to agents to
 | `src/django_pycubrid/client.py` | `DatabaseClient` for `manage.py dbshell` (csql) |
 | `src/django_pycubrid/creation.py` | `DatabaseCreation`: uses `TEST.NAME`, never creates or drops databases |
 | `tests/smoke_app/` | Django app and migration used by the live test |
+| `tests/smoke_durations/` | Model used by the live duration arithmetic checks |
 | `tests/smoke_relations/` | Models used by the live many-to-many and one-to-one checks |
 | `Makefile` | uv-based install, test, build and live-smoke targets |
 | `.github/workflows/ci.yml` | Lock check, uv build, installed-wheel tests, live smoke |
