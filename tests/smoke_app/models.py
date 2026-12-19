@@ -12,3 +12,9 @@ class ExistingItem(models.Model):
     class Meta:
         managed = False
         db_table = "django_pycubrid_existing"
+
+
+class Event(models.Model):
+    when = models.DateTimeField()
+    day = models.DateField()
+    at = models.TimeField()

@@ -3,10 +3,34 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from django.conf import settings
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.backends.base.operations import BaseDatabaseOperations
+
+# django-stubs 5.2.9 has no stub for this helper, which Django 5.2 defines and its MySQL
+# and Oracle backends use.
+from django.db.backends.utils import split_tzname_delta  # type: ignore[attr-defined]
 from django.db.models.expressions import Expression
 from django.utils import timezone
+
+
+# EXTRACT(<unit> FROM ...) units that match Django's lookup names directly.
+_EXTRACT_UNITS = {
+    "year": "YEAR",
+    "month": "MONTH",
+    "day": "DAY",
+    "hour": "HOUR",
+    "minute": "MINUTE",
+    "second": "SECOND",
+}
+# TRUNC(<date or datetime>, <format>) returns a DATE.
+_TRUNC_FORMATS = {"year": "yyyy", "quarter": "q", "month": "mm", "day": "dd"}
+_TIME_FORMATS = {"hour": "%H:00:00", "minute": "%H:%i:00", "second": "%H:%i:%s"}
+_DATETIME_FORMATS = {
+    "hour": "%Y-%m-%d %H:00:00",
+    "minute": "%Y-%m-%d %H:%i:00",
+    "second": "%Y-%m-%d %H:%i:%s",
+}
 
 
 class DatabaseOperations(BaseDatabaseOperations):
@@ -55,3 +79,85 @@ class DatabaseOperations(BaseDatabaseOperations):
         self, value: Any, expression: Expression, connection: BaseDatabaseWrapper
     ) -> bool | None:
         return None if value is None else bool(value)
+
+    # Date and time functions. CUBRID DATETIME columns are naive and hold values in the
+    # connection's time zone (UTC unless DATABASES[...]["TIME_ZONE"] says otherwise).
+
+    def date_extract_sql(self, lookup_type: str, sql: str, params: Any) -> tuple[str, Any]:
+        if lookup_type in _EXTRACT_UNITS:
+            return f"EXTRACT({_EXTRACT_UNITS[lookup_type]} FROM {sql})", params
+        if lookup_type == "week_day":
+            # DAYOFWEEK() returns 1-7 with Sunday as 1, as Django expects.
+            return f"DAYOFWEEK({sql})", params
+        if lookup_type == "iso_week_day":
+            # WEEKDAY() returns 0-6 with Monday as 0.
+            return f"WEEKDAY({sql}) + 1", params
+        if lookup_type == "quarter":
+            return f"QUARTER({sql})", params
+        if lookup_type in ("week", "iso_year"):
+            # ISO 8601 weeks belong to the year of their Thursday. CUBRID's WEEK(x, 3)
+            # numbers some late-December days 53 instead of 1, so compute from Thursday.
+            thursday = f"ADDDATE({sql}, 3 - WEEKDAY({sql}))"
+            if lookup_type == "week":
+                return f"(DAYOFYEAR({thursday}) - 1) DIV 7 + 1", (*params, *params)
+            return f"YEAR({thursday})", (*params, *params)
+        raise ValueError(f"Invalid lookup type: {lookup_type!r}")
+
+    def date_trunc_sql(
+        self, lookup_type: str, sql: str, params: Any, tzname: str | None = None
+    ) -> tuple[str, Any]:
+        sql, params = self._convert_sql_to_tz(sql, params, tzname)
+        if lookup_type in _TRUNC_FORMATS:
+            return f"TRUNC({sql}, '{_TRUNC_FORMATS[lookup_type]}')", params
+        if lookup_type == "week":
+            return f"ADDDATE(CAST({sql} AS DATE), -WEEKDAY({sql}))", (*params, *params)
+        raise ValueError(f"Invalid lookup type: {lookup_type!r}")
+
+    def datetime_cast_date_sql(self, sql: str, params: Any, tzname: str | None) -> tuple[str, Any]:
+        sql, params = self._convert_sql_to_tz(sql, params, tzname)
+        return f"CAST({sql} AS DATE)", params
+
+    def datetime_cast_time_sql(self, sql: str, params: Any, tzname: str | None) -> tuple[str, Any]:
+        sql, params = self._convert_sql_to_tz(sql, params, tzname)
+        return f"CAST({sql} AS TIME)", params
+
+    def datetime_extract_sql(
+        self, lookup_type: str, sql: str, params: Any, tzname: str | None
+    ) -> tuple[str, Any]:
+        sql, params = self._convert_sql_to_tz(sql, params, tzname)
+        return self.date_extract_sql(lookup_type, sql, params)
+
+    # django-stubs 5.2.9 declares ``-> str``; Django unpacks an (sql, params) pair from
+    # this method, like the other *_sql methods above.
+    def datetime_trunc_sql(  # type: ignore[override]
+        self, lookup_type: str, sql: str, params: Any, tzname: str | None
+    ) -> tuple[str, Any]:
+        sql, params = self._convert_sql_to_tz(sql, params, tzname)
+        if lookup_type in _DATETIME_FORMATS:
+            return (
+                f"CAST(DATE_FORMAT({sql}, %s) AS DATETIME)",
+                (*params, _DATETIME_FORMATS[lookup_type]),
+            )
+        date_sql, date_params = self.date_trunc_sql(lookup_type, sql, params)
+        return f"CAST({date_sql} AS DATETIME)", date_params
+
+    # django-stubs 5.2.9 declares ``-> str``; see datetime_trunc_sql.
+    def time_trunc_sql(  # type: ignore[override]
+        self, lookup_type: str, sql: str, params: Any, tzname: str | None = None
+    ) -> tuple[str, Any]:
+        if lookup_type in _TIME_FORMATS:
+            return f"CAST(TIME_FORMAT({sql}, %s) AS TIME)", (*params, _TIME_FORMATS[lookup_type])
+        raise ValueError(f"Invalid lookup type: {lookup_type!r}")
+
+    def _convert_sql_to_tz(self, sql: str, params: Any, tzname: str | None) -> tuple[str, Any]:
+        """Convert a naive DATETIME from the connection's time zone to ``tzname``."""
+        if tzname and settings.USE_TZ and self.connection.timezone_name != tzname:
+            # NEW_TIME accepts region names (with daylight saving time) and +hh:mm offsets.
+            name, sign, offset = split_tzname_delta(tzname)
+            target = f"{sign}{offset}" if offset else name
+            return f"NEW_TIME({sql}, %s, %s)", (
+                *params,
+                self.connection.timezone_name,
+                target,
+            )
+        return sql, params

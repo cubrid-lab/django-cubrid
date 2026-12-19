@@ -58,6 +58,133 @@ def check_lookups(Item):
     Item.objects.all().delete()
 
 
+def check_dates(Event):
+    """Date and time extraction, truncation and time zone conversion."""
+    from datetime import date, datetime, time
+    from zoneinfo import ZoneInfo
+
+    from django.db.models.functions import (
+        TruncDate,
+        TruncDay,
+        TruncHour,
+        TruncMinute,
+        TruncMonth,
+        TruncQuarter,
+        TruncSecond,
+        TruncTime,
+        TruncWeek,
+        TruncYear,
+    )
+    from django.utils import timezone
+
+    utc = ZoneInfo("UTC")
+    seoul = ZoneInfo("Asia/Seoul")
+    # 2024-12-30 is a Monday in ISO week 1 of 2025; 2021-01-03 is a Sunday in ISO
+    # week 53 of 2020; 2026-05-17 is a Sunday in May, during daylight saving time in
+    # New York.
+    monday = Event.objects.create(
+        when=datetime(2024, 12, 30, 10, 11, 12, tzinfo=utc),
+        day=date(2024, 12, 30),
+        at=time(23, 45, 12),
+    )
+    sunday = Event.objects.create(
+        when=datetime(2021, 1, 3, 23, 30, tzinfo=utc), day=date(2021, 1, 3), at=time(8, 5, 59)
+    )
+    may = Event.objects.create(
+        when=datetime(2026, 5, 17, 15, 0, tzinfo=utc), day=date(2026, 5, 17), at=time(15, 0)
+    )
+
+    def ids(**lookup):
+        return set(Event.objects.filter(**lookup).values_list("pk", flat=True))
+
+    expected = [
+        ({"when__year": 2024}, {monday.pk}),
+        ({"when__quarter": 2}, {may.pk}),
+        ({"when__month": 5}, {may.pk}),
+        ({"when__day": 3}, {sunday.pk}),
+        ({"when__week_day": 1}, {sunday.pk, may.pk}),
+        ({"when__iso_week_day": 1}, {monday.pk}),
+        ({"when__week": 1}, {monday.pk}),
+        ({"when__week": 53}, {sunday.pk}),
+        ({"when__iso_year": 2025}, {monday.pk}),
+        ({"when__iso_year": 2020}, {sunday.pk}),
+        ({"when__hour": 23}, {sunday.pk}),
+        ({"when__minute": 30}, {sunday.pk}),
+        ({"when__second": 12}, {monday.pk}),
+        ({"when__date": date(2021, 1, 3)}, {sunday.pk}),
+        ({"when__time": time(15, 0)}, {may.pk}),
+        ({"day__year": 2026}, {may.pk}),
+        ({"day__week": 1}, {monday.pk}),
+        ({"day__iso_year": 2020}, {sunday.pk}),
+        ({"day__week_day": 2}, {monday.pk}),
+        ({"at__hour": 23}, {monday.pk}),
+        ({"at__minute": 5}, {sunday.pk}),
+        ({"at__second": 59}, {sunday.pk}),
+    ]
+    for lookup, pks in expected:
+        found = ids(**lookup)
+        assert found == pks, (lookup, found, pks)
+
+    assert list(Event.objects.dates("when", "month")) == [
+        date(2021, 1, 1),
+        date(2024, 12, 1),
+        date(2026, 5, 1),
+    ]
+    assert list(Event.objects.dates("day", "week")) == [
+        date(2020, 12, 28),
+        date(2024, 12, 30),
+        date(2026, 5, 11),
+    ]
+    assert list(Event.objects.datetimes("when", "day")) == [
+        datetime(2021, 1, 3, tzinfo=utc),
+        datetime(2024, 12, 30, tzinfo=utc),
+        datetime(2026, 5, 17, tzinfo=utc),
+    ]
+
+    row = Event.objects.annotate(
+        year=TruncYear("when"),
+        quarter=TruncQuarter("when"),
+        month=TruncMonth("when"),
+        week=TruncWeek("when"),
+        day_start=TruncDay("when"),
+        hour=TruncHour("when"),
+        minute=TruncMinute("when"),
+        second=TruncSecond("when"),
+        date_part=TruncDate("when"),
+        time_part=TruncTime("when"),
+        at_hour=TruncHour("at"),
+        day_month=TruncMonth("day"),
+    ).get(pk=may.pk)
+    assert row.year == datetime(2026, 1, 1, tzinfo=utc), row.year
+    assert row.quarter == datetime(2026, 4, 1, tzinfo=utc), row.quarter
+    assert row.month == datetime(2026, 5, 1, tzinfo=utc), row.month
+    assert row.week == datetime(2026, 5, 11, tzinfo=utc), row.week
+    assert row.day_start == datetime(2026, 5, 17, tzinfo=utc), row.day_start
+    assert row.hour == datetime(2026, 5, 17, 15, tzinfo=utc), row.hour
+    assert row.minute == datetime(2026, 5, 17, 15, tzinfo=utc), row.minute
+    assert row.second == datetime(2026, 5, 17, 15, tzinfo=utc), row.second
+    assert row.date_part == date(2026, 5, 17), row.date_part
+    assert row.time_part == time(15, 0), row.time_part
+    assert row.at_hour == time(15, 0), row.at_hour
+    assert row.day_month == date(2026, 5, 1), row.day_month
+    detail = Event.objects.annotate(minute=TruncMinute("when"), at_minute=TruncMinute("at"))
+    detail = detail.get(pk=monday.pk)
+    assert detail.minute == datetime(2024, 12, 30, 10, 11, tzinfo=utc), detail.minute
+    assert detail.at_minute == time(23, 45), detail.at_minute
+
+    # In another current time zone, values are converted before extraction.
+    with timezone.override(seoul):
+        assert ids(when__day=4) == {sunday.pk}
+        assert ids(when__date=date(2021, 1, 4)) == {sunday.pk}
+        local_day = Event.objects.annotate(local=TruncDay("when")).get(pk=sunday.pk).local
+        assert local_day == datetime(2021, 1, 4, tzinfo=seoul), local_day
+    with timezone.override(ZoneInfo("America/New_York")):
+        # 15:00 UTC is 11:00 in New York in May (EDT, UTC-4).
+        assert ids(when__hour=11) == {may.pk}
+    assert ids(when__hour=11, when__day=17) == set()
+    Event.objects.all().delete()
+
+
 def main():
     reader = f"django_reader_{uuid4().hex[:8]}"
     database = {
@@ -80,7 +207,7 @@ def main():
     )
     django.setup()
 
-    from smoke_app.models import ExistingItem, Item
+    from smoke_app.models import Event, ExistingItem, Item
 
     if connection.introspection.table_names():
         raise RuntimeError("The smoke test requires an empty, disposable database.")
@@ -114,6 +241,7 @@ def main():
         assert not Item.objects.exists()
 
         check_lookups(Item)
+        check_dates(Event)
 
         with connection.cursor() as cursor:
             cursor.execute(
@@ -159,7 +287,9 @@ def main():
                 cursor.execute("DROP TABLE django_pycubrid_existing")
 
         call_command("migrate", "smoke_app", "zero", interactive=False)
-        assert Item._meta.db_table not in connection.introspection.table_names()
+        tables = connection.introspection.table_names()
+        assert Item._meta.db_table not in tables
+        assert Event._meta.db_table not in tables
         print("PASS: CUBRID", ".".join(map(str, connection.get_database_version())))
     finally:
         connection.close()
