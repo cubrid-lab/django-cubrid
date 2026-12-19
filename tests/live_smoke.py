@@ -301,6 +301,10 @@ def check_durations(Span):
     assert spans.filter(length__lt=F("end") - F("start")).exists()
     assert spans.filter(start__lt=Value(start) + timedelta(milliseconds=1)).exists()
     assert not spans.filter(start__lt=Value(start) - timedelta(milliseconds=1)).exists()
+    # Durations past 2**31 milliseconds (about 24.8 days), e.g. "the last 40 days".
+    assert spans.filter(start__gt=Value(start) - timedelta(days=40)).exists()
+    assert not spans.filter(start__gt=Value(start) + timedelta(days=40)).exists()
+    assert spans.filter(start__lt=F("end") + timedelta(days=400)).exists()
     spans.update(end=F("end") + timedelta(hours=1), length=F("length") + timedelta(minutes=5))
     span.refresh_from_db()
     assert span.end == datetime(2024, 1, 2, 13, 30, 0, 750000, tzinfo=utc), span.end
