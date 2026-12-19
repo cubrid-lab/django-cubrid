@@ -9,12 +9,12 @@ from typing import Any
 from django.core.exceptions import ImproperlyConfigured
 from django.db import NotSupportedError
 from django.db.backends.base.base import BaseDatabaseWrapper
-from django.db.backends.base.client import BaseDatabaseClient
 from django.db.backends.base.validation import BaseDatabaseValidation
 from pycubrid.connection import Connection as DriverConnection
 from pycubrid.cursor import Cursor as DriverCursor
 
 from . import database
+from .client import DatabaseClient
 from .creation import DatabaseCreation
 from .features import DatabaseFeatures
 from .introspection import DatabaseIntrospection
@@ -58,7 +58,7 @@ class DatabaseWrapper(BaseDatabaseWrapper):
     vendor = "cubrid"
     display_name = "CUBRID"
     Database = database
-    client_class = BaseDatabaseClient
+    client_class = DatabaseClient
     creation_class = DatabaseCreation
     validation_class = BaseDatabaseValidation
     features_class = DatabaseFeatures

@@ -61,9 +61,9 @@ class BackendWiringTests(TestCase):
 
     def test_wrapper_identity_is_unchanged(self):
         import pycubrid
-        from django.db.backends.base.client import BaseDatabaseClient
         from django.db.backends.base.validation import BaseDatabaseValidation
 
+        from django_pycubrid.client import DatabaseClient
         from django_pycubrid.creation import DatabaseCreation
 
         db = connections["default"]
@@ -73,7 +73,7 @@ class BackendWiringTests(TestCase):
         self.assertIs(db.Database, database)
         for name in ("Error", "DatabaseError", "OperationalError", "IntegrityError"):
             self.assertIs(getattr(db.Database, name), getattr(pycubrid, name))
-        self.assertIs(db.client_class, BaseDatabaseClient)
+        self.assertIs(db.client_class, DatabaseClient)
         self.assertIs(db.creation_class, DatabaseCreation)
         self.assertIs(db.validation_class, BaseDatabaseValidation)
 

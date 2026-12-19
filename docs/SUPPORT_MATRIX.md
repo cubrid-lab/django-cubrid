@@ -80,7 +80,8 @@ Status values:
 | Management | `manage.py test --parallel` | Not supported (databases can't be cloned) | — |
 | Management | `flush` command and `TransactionTestCase` table flushing, with rows in tables that reference each other or themselves (referencing tables emptied first; nullable self or cyclic keys set to `NULL`) | Verified | `tests/live_test_runner.py`, `check_flush`, `FlushOrderTests` |
 | Management | Flushing tables that form a cycle of `NOT NULL` foreign keys | Not supported (CUBRID can't defer foreign key checks) | — |
-| Management | `manage.py dbshell` | Not supported | #22 |
+| Management | `manage.py dbshell` runs `csql -C -u USER NAME@HOST [parameters]`; the password is never passed on the command line, and csql asks for it on a terminal | Verified against csql 11.4.7 | `DbshellTests`; manual run recorded in the pull request |
+| Management | `dbshell` with a non-default server port | Not supported: csql connects through the CUBRID master process (`cubrid_port_id`), not the broker `PORT` | — |
 | Upstream | Django's own test suite | Not run | #24 |
 
 ## Keeping this page accurate

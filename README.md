@@ -27,6 +27,13 @@ DATABASES = {
 
 Import `os` in your settings module. Use a disposable database while evaluating migrations.
 
+### Database shell
+
+`manage.py dbshell` starts CUBRID's `csql` in client-server mode as
+`csql -C -u USER NAME@HOST`, so the CUBRID client tools must be installed where you
+run it. csql connects through the CUBRID master process rather than the broker, so
+`PORT` isn't used. The password is never put on the command line; csql asks for it.
+
 ### Running your project's tests
 
 CUBRID creates databases with the `cubrid createdb` utility and rejects SQL
