@@ -16,8 +16,15 @@ from django.db.backends.base.operations import BaseDatabaseOperations
 # django-stubs 5.2.9 has no stub for this helper, which Django 5.2 defines and its MySQL
 # and Oracle backends use.
 from django.db.backends.utils import split_tzname_delta  # type: ignore[attr-defined]
-from django.db.models.expressions import Exists, Expression, ExpressionWrapper, RawSQL
-from django.db.models.lookups import Lookup
+from django.db.models.expressions import (
+    Case,
+    Exists,
+    Expression,
+    ExpressionWrapper,
+    RawSQL,
+    When,
+)
+from django.db.models.lookups import Exact, Lookup
 from django.db.models.sql.where import WhereNode
 from django.utils import timezone
 from django.utils.encoding import force_str
@@ -148,6 +155,36 @@ class TemporalSQL(str):
         obj = super().__new__(cls, sql)
         obj.internal_type = internal_type
         return obj
+
+
+def lookup_as_cubrid(
+    self: Lookup[Any], compiler: Any, connection: BaseDatabaseWrapper
+) -> tuple[str, Any]:
+    """Compile a lookup whose operands may be conditions, such as ``Exists()``.
+
+    CUBRID can't compare ``EXISTS(...)`` or another condition with a value ("' exists '
+    operator is not defined on type integer"), so such operands are wrapped in
+    ``CASE WHEN ... THEN 1 ELSE 0 END`` first, as Django's ``Lookup.as_oracle`` does.
+    ``Exact(condition, True)`` and ``Exact(condition, False)`` keep their plain form:
+    ``Exact.as_sql`` already writes them as the condition and its negation.
+    """
+    if isinstance(self, Exact) and isinstance(self.rhs, bool):
+        return self.as_sql(compiler, connection)
+    wrapped = False
+    operands = []
+    for operand in (self.lhs, self.rhs):
+        if connection.ops.conditional_expression_supported_in_where_clause(operand):
+            operand = Case(When(operand, then=True), default=False)
+            wrapped = True
+        operands.append(operand)
+    lookup = type(self)(*operands) if wrapped else self
+    return lookup.as_sql(compiler, connection)
+
+
+# The SQL compiler calls as_<vendor>() when a node defines it, which is how Django
+# documents adding backend-specific SQL for its expressions and lookups. Lookup
+# subclasses inherit it; none of them define as_cubrid.
+setattr(Lookup, "as_cubrid", lookup_as_cubrid)
 
 
 class DatabaseOperations(BaseDatabaseOperations):
