@@ -6,7 +6,6 @@ import re
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
-import pycubrid
 from django.core.exceptions import ImproperlyConfigured
 from django.db import NotSupportedError
 from django.db.backends.base.base import BaseDatabaseWrapper
@@ -15,6 +14,7 @@ from django.db.backends.base.validation import BaseDatabaseValidation
 from pycubrid.connection import Connection as DriverConnection
 from pycubrid.cursor import Cursor as DriverCursor
 
+from . import database
 from .creation import DatabaseCreation
 from .features import DatabaseFeatures
 from .introspection import DatabaseIntrospection
@@ -57,7 +57,7 @@ class Cursor:
 class DatabaseWrapper(BaseDatabaseWrapper):
     vendor = "cubrid"
     display_name = "CUBRID"
-    Database = pycubrid
+    Database = database
     client_class = BaseDatabaseClient
     creation_class = DatabaseCreation
     validation_class = BaseDatabaseValidation
@@ -81,6 +81,22 @@ class DatabaseWrapper(BaseDatabaseWrapper):
         "TimeField": "TIME",
         "DecimalField": "NUMERIC(%(max_digits)s, %(decimal_places)s)",
         "FloatField": "DOUBLE",
+        "SlugField": "VARCHAR(%(max_length)s)",
+        "FileField": "VARCHAR(%(max_length)s)",
+        "FilePathField": "VARCHAR(%(max_length)s)",
+        # Django stores UUIDs as 32 hex characters when there is no native type.
+        "UUIDField": "CHAR(32)",
+        # BIT VARYING holds up to 1,073,741,823 bits (about 128 MiB) inline; BLOB would
+        # return LOB handles instead of bytes.
+        "BinaryField": "BIT VARYING",
+        # Microseconds, as on other backends without a native interval type.
+        "DurationField": "BIGINT",
+        # CUBRID accepts CHECK constraints but doesn't enforce them, so the positive
+        # fields get no database-level check; see DatabaseFeatures.
+        "PositiveSmallIntegerField": "SMALLINT",
+        "PositiveIntegerField": "INTEGER",
+        "PositiveBigIntegerField": "BIGINT",
+        "GenericIPAddressField": "VARCHAR(39)",
     }
     # CUBRID's LIKE is case-sensitive, and backslash is an ordinary character in string
     # literals, so '\\' below is a one-character escape. Case-insensitive lookups compare

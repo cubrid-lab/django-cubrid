@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import uuid
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
@@ -11,7 +12,9 @@ from django.db.backends.base.operations import BaseDatabaseOperations
 # django-stubs 5.2.9 has no stub for this helper, which Django 5.2 defines and its MySQL
 # and Oracle backends use.
 from django.db.backends.utils import split_tzname_delta  # type: ignore[attr-defined]
-from django.db.models.expressions import Expression
+from django.db.models.expressions import Exists, Expression, ExpressionWrapper, RawSQL
+from django.db.models.lookups import Lookup
+from django.db.models.sql.where import WhereNode
 from django.utils import timezone
 
 
@@ -78,12 +81,26 @@ class DatabaseOperations(BaseDatabaseOperations):
             for table in tables
         ]
 
+    def conditional_expression_supported_in_where_clause(self, expression: Any) -> bool:
+        # BooleanField is a SMALLINT column, which CUBRID rejects as a bare WHERE
+        # condition ("operand must be logical expression"), so Django compares it with
+        # True instead. Same rule as Django's Oracle backend.
+        if isinstance(expression, (Exists, Lookup, WhereNode)):
+            return True
+        if isinstance(expression, ExpressionWrapper) and expression.conditional:
+            return self.conditional_expression_supported_in_where_clause(expression.expression)
+        if isinstance(expression, RawSQL) and expression.conditional:
+            return True
+        return False
+
     def get_db_converters(self, expression: Expression) -> list[Any]:
         converters = super().get_db_converters(expression)
         if expression.output_field.get_internal_type() == "DateTimeField":
             converters.append(self.convert_datetimefield_value)
         if expression.output_field.get_internal_type() == "BooleanField":
             converters.append(self.convert_booleanfield_value)
+        if expression.output_field.get_internal_type() == "UUIDField":
+            converters.append(self.convert_uuidfield_value)
         return converters
 
     def convert_datetimefield_value(
@@ -92,6 +109,11 @@ class DatabaseOperations(BaseDatabaseOperations):
         if value is not None and connection.timezone and timezone.is_naive(value):
             return timezone.make_aware(value, connection.timezone)
         return value
+
+    def convert_uuidfield_value(
+        self, value: str | None, expression: Expression, connection: BaseDatabaseWrapper
+    ) -> uuid.UUID | None:
+        return None if value is None else uuid.UUID(value)
 
     def convert_booleanfield_value(
         self, value: Any, expression: Expression, connection: BaseDatabaseWrapper
