@@ -58,6 +58,10 @@ table at the end of a normal run, and stays while `--keepdb` keeps the tables. A
 database kept with `--keepdb` before the marker existed is refused once: check that
 `TEST.NAME` names your test database, then empty it, or mark it yourself with
 `CREATE TABLE django_pycubrid_test_marker (created_at DATETIME)`.
+The runner recognises its marker by that exact layout (one nullable `created_at
+DATETIME` column) and by having no rows. A table that only has the marker's name is
+not the marker: the runner refuses the database, with or without `--keepdb`, and
+never drops that table.
 For a pre-existing table, map its columns explicitly in a model with `managed = False`
 and use an account with `SELECT` grants. When the reader differs from the table
 owner, a CUBRID synonym gives Django a single table identifier for its generated
