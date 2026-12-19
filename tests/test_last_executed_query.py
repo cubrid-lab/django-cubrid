@@ -242,7 +242,7 @@ class LastExecutedQueryTests(TestCase):
         # The placeholders don't match the parameters; nothing is rendered then.
         self.assertTrue(last_query("SELECT %s, %s", [1]).startswith("QUERY = "))
         broken = datetime(2024, 1, 2, tzinfo=BrokenZone())
-        self.assertTrue(last_query("SELECT %s, %s", [broken]).startswith("QUERY = "))
+        self.assertTrue(last_query("SELECT %s", [broken]).startswith("QUERY = "))
         # A parameter that can't be rendered (pycubrid refuses it too) doesn't raise.
         broken_key = datetime(2024, 1, 2, tzinfo=BrokenKeyZone())
         self.assertTrue(last_query("SELECT %s", [broken_key]).startswith("QUERY = "))
