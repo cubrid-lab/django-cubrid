@@ -61,6 +61,10 @@ class TestDatabaseNameTests(TestCase):
                 wrapper.creation.create_test_db(verbosity=0)
         connect.assert_not_called()
 
+    def test_signature_does_not_require_a_test_name(self):
+        # Django builds signatures for every alias, also for runs without database tests.
+        self.assertEqual(make_wrapper().creation.test_db_signature()[-1], "")
+
     def test_signature_uses_the_configured_test_name(self):
         wrapper = make_wrapper(TEST={"NAME": "app_test"})
         self.assertEqual(wrapper.creation.test_db_signature()[-1], "app_test")
@@ -105,8 +109,17 @@ class CreateTests(TestCase):
 
 
 class DestroyTests(TestCase):
+    def prepared_wrapper(self):
+        """A wrapper whose test database was prepared, as create_test_db() leaves it."""
+        wrapper = make_wrapper(TEST={"NAME": "app_test"})
+        driver, _ = fake_driver([])
+        with patch.object(pycubrid, "connect", return_value=driver):
+            wrapper.creation._create_test_db(verbosity=0, autoclobber=False)
+        wrapper.settings_dict["NAME"] = "app_test"
+        return wrapper
+
     def test_only_tables_django_created_are_dropped(self):
-        wrapper = make_wrapper(NAME="app_test", TEST={"NAME": "app_test"})
+        wrapper = self.prepared_wrapper()
         driver, cursor = fake_driver(["django_migrations", "kept_by_user"], ["kept_by_user"])
         with patch.object(pycubrid, "connect", return_value=driver):
             wrapper.creation._destroy_test_db("app_test", verbosity=0)
@@ -115,8 +128,27 @@ class DestroyTests(TestCase):
         self.assertEqual(drops, ['DROP TABLE IF EXISTS "django_migrations" CASCADE CONSTRAINTS'])
         self.assertIsNone(wrapper.connection)
 
-    def test_refuses_when_the_connection_points_elsewhere(self):
-        wrapper = make_wrapper(NAME="app", TEST={"NAME": "app_test"})
+    def test_refuses_a_database_that_was_not_prepared(self):
+        # destroy_test_db() passes the connection's current NAME, so a call made before
+        # create_test_db() would otherwise point at the real database.
+        wrapper = make_wrapper(NAME="production", TEST={"NAME": "app_test"})
+        with patch.object(pycubrid, "connect") as connect:
+            with self.assertRaisesRegex(ImproperlyConfigured, "Refusing to drop"):
+                wrapper.creation.destroy_test_db(verbosity=0)
+        connect.assert_not_called()
+
+    def test_refuses_a_name_other_than_the_test_name(self):
+        wrapper = self.prepared_wrapper()
+        with patch.object(pycubrid, "connect") as connect:
+            with self.assertRaisesRegex(ImproperlyConfigured, "Refusing to drop"):
+                wrapper.creation._destroy_test_db("app", verbosity=0)
+        connect.assert_not_called()
+
+    def test_refuses_a_second_teardown(self):
+        wrapper = self.prepared_wrapper()
+        driver, _ = fake_driver([], [])
+        with patch.object(pycubrid, "connect", return_value=driver):
+            wrapper.creation._destroy_test_db("app_test", verbosity=0)
         with patch.object(pycubrid, "connect") as connect:
             with self.assertRaisesRegex(ImproperlyConfigured, "Refusing to drop"):
                 wrapper.creation._destroy_test_db("app_test", verbosity=0)
