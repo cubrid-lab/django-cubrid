@@ -126,7 +126,8 @@ atomic rollback and a read-only account check against a real CUBRID server.
 `DiscoverRunner` against a second, pre-created database named in `TEST.NAME`
 (`CUBRID_TEST_DATABASE`). It checks a normal run, two `--keepdb` runs, the refusal of
 a non-empty test database without `--keepdb` and of one without the test marker table
-with `--keepdb`, and that the main database is untouched. Run it before
+with `--keepdb`, the refusal of a table that only has the marker's name (another layout,
+or rows) and that teardown never drops it, and that the main database is untouched. Run it before
 the live smoke test, which needs an empty main database.
 
 **Django's own test suite** runs in a separate CI job for the modules listed in
