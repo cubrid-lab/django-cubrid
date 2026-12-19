@@ -101,3 +101,10 @@ class ExpressionLookupTests(TestCase):
         for lookup in wrapper.pattern_ops:
             with self.subTest(lookup=lookup):
                 self.assertIn(lookup, wrapper.operators)
+
+
+class IExactValueTests(TestCase):
+    def test_iexact_values_are_bound_as_unescaped_strings(self):
+        ops = connections["default"].ops
+        self.assertEqual(ops.prep_for_iexact_query("a_%\\b"), "a_%\\b")
+        self.assertEqual(ops.prep_for_iexact_query(5), "5")
