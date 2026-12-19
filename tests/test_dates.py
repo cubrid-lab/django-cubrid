@@ -137,3 +137,24 @@ class TimeZoneConversionTests(TestCase):
         self.assertEqual(
             self.ops.datetime_extract_sql("hour", COL, (), None), (f"EXTRACT(HOUR FROM {COL})", ())
         )
+
+
+class AdaptDateAndTimeTests(TestCase):
+    """Dates and times reach pycubrid as objects, which it binds as DATE and TIME literals."""
+
+    def setUp(self):
+        self.ops = connections["default"].ops
+
+    def test_date_and_time_pass_through(self):
+        from datetime import date, time
+
+        self.assertEqual(self.ops.adapt_datefield_value(date(1970, 1, 1)), date(1970, 1, 1))
+        self.assertEqual(self.ops.adapt_timefield_value(time(17, 0)), time(17, 0))
+        self.assertIsNone(self.ops.adapt_datefield_value(None))
+        self.assertIsNone(self.ops.adapt_timefield_value(None))
+
+    def test_aware_time_is_rejected(self):
+        from datetime import time, timezone
+
+        with self.assertRaises(ValueError):
+            self.ops.adapt_timefield_value(time(17, 0, tzinfo=timezone.utc))

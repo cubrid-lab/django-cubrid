@@ -119,7 +119,8 @@ atomic rollback and a read-only account check against a real CUBRID server.
 **The live test-runner check** (`tests/live_test_runner.py`) runs Django's
 `DiscoverRunner` against a second, pre-created database named in `TEST.NAME`
 (`CUBRID_TEST_DATABASE`). It checks a normal run, two `--keepdb` runs, the refusal of
-a non-empty test database, and that the main database is untouched. Run it before
+a non-empty test database without `--keepdb` and of one without the test marker table
+with `--keepdb`, and that the main database is untouched. Run it before
 the live smoke test, which needs an empty main database.
 
 **Django's own test suite** runs in a separate CI job for the modules listed in
