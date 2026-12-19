@@ -196,6 +196,14 @@ class ExecutedStatementTests(TestCase):
         self.assertEqual(ops.last_executed_query(self.cursor.cursor, "SELECT 9", None), "SELECT 1")
         self.assertEqual(ops.last_executed_query(self.cursor.cursor, "SELECT 9", None), "SELECT 1")
 
+    def test_a_batch_is_not_described_by_the_previous_statement(self):
+        self.cursor.execute("SELECT %s", [1])
+        self.cursor.executemany("INSERT INTO t VALUES (%s)", [[1], [2]])
+        rendered = self.db.ops.last_executed_query(
+            self.cursor.cursor, "INSERT INTO t VALUES (%s)", [[1], [2]]
+        )
+        self.assertTrue(rendered.startswith("QUERY = 'INSERT INTO t"), rendered)
+
     def test_without_the_debug_cursor_the_arguments_are_rendered(self):
         cursor = Cursor(Mock())
         cursor.execute("SELECT %s", [1])

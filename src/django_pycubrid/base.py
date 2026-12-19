@@ -53,6 +53,9 @@ class Cursor:
         return self
 
     def executemany(self, sql: str, param_list: Sequence[Sequence[Any]]) -> Cursor:
+        # Django logs a batch without last_executed_query(); a direct caller that
+        # asks about the batch gets it rendered from its own arguments.
+        self.executed_query = None
         self.cursor.executemany(convert_placeholders(sql), param_list)
         return self
 
