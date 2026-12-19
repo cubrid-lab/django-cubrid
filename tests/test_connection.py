@@ -147,3 +147,22 @@ class UsabilityTests(TestCase):
         self.wrapper.connection.ping.side_effect = RuntimeError("bug")
         with self.assertRaises(RuntimeError):
             self.wrapper.is_usable()
+
+
+class SavepointSqlTests(TestCase):
+    def test_savepoint_statements(self):
+        ops = make_wrapper(NAME="sample").ops
+        self.assertEqual(ops.savepoint_create_sql("s1_x2"), 'SAVEPOINT "s1_x2"')
+        self.assertEqual(ops.savepoint_rollback_sql("s1_x2"), 'ROLLBACK TO SAVEPOINT "s1_x2"')
+
+    def test_savepoints_are_never_released(self):
+        wrapper = make_wrapper(NAME="sample")
+        driver = fake_driver_connection()
+        with patch.object(pycubrid, "connect", return_value=driver):
+            wrapper.connect()
+        wrapper.set_autocommit(False)
+        cursor = driver.cursor.return_value
+        sid = wrapper.savepoint()
+        wrapper.savepoint_commit(sid)
+        executed = [call.args[0] for call in cursor.execute.call_args_list]
+        self.assertEqual(executed, [f'SAVEPOINT "{sid}"'])
