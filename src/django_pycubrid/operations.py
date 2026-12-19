@@ -48,6 +48,12 @@ class DatabaseOperations(BaseDatabaseOperations):
             return "UPPER(%s)"
         return "%s"
 
+    def prep_for_iexact_query(self, x: str) -> str:
+        # iexact compiles to "UPPER(column) = UPPER(%s)" (DatabaseWrapper.operators),
+        # so the value is compared as it is, without LIKE escaping. The base class
+        # aliases this to prep_for_like_query.
+        return x
+
     def quote_name(self, name: str) -> str:
         if name.startswith('"') and name.endswith('"'):
             return name

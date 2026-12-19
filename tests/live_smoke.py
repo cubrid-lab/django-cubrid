@@ -59,6 +59,11 @@ def check_lookups(Item):
         ({"name__exact": "Apple"}, {"Apple"}),
         ({"name__iexact": "APPLE"}, {"Apple"}),
         ({"name__iexact": "a_ple"}, set()),
+        ({"name__iexact": "100%_SURE"}, set()),
+        ({"name__iexact": "BACK\\SLASH"}, {"back\\slash"}),
+        # = on VARCHAR values keeps trailing spaces significant, as LIKE did.
+        ({"name__exact": "Apple "}, set()),
+        ({"name__iexact": "APPLE "}, set()),
         ({"name__contains": "pp"}, {"Apple", "apple pie"}),
         ({"name__contains": "%"}, {"100% sure"}),
         ({"name__contains": "_"}, {"snake_case"}),
@@ -89,6 +94,31 @@ def check_lookups(Item):
         found = matches(**lookup)
         assert found == names_expected, (lookup, found, names_expected)
     Item.objects.all().delete()
+
+
+def check_iexact_expressions(Writer):
+    """iexact against another column is an exact match: its wildcards stay literal."""
+    from django.db.models import F
+
+    rows = [
+        ("ABC", "a_c"),  # would match as a LIKE pattern
+        ("AXYZC", "a%c"),  # would match as a LIKE pattern
+        ("A_C ", "A_c"),  # trailing spaces count in VARCHAR comparisons
+        ("A_C", "a_C"),
+        ("A\\C", "a\\c"),  # a backslash is an ordinary character
+        ("AC", "a\\C"),  # would match as a LIKE pattern with ESCAPE '\\'
+        ("Mixed_Case", "mIXED_cASE"),
+    ]
+    created = [Writer.objects.create(name=name, email=email) for name, email in rows]
+    try:
+        found = set(
+            Writer.objects.filter(
+                pk__in=[w.pk for w in created], name__iexact=F("email")
+            ).values_list("name", flat=True)
+        )
+        assert found == {"A_C", "A\\C", "Mixed_Case"}, found
+    finally:
+        Writer.objects.filter(pk__in=[w.pk for w in created]).delete()
 
 
 def check_dates(Event):
@@ -540,6 +570,7 @@ def main():
         check_schema(Writer, Book)
         check_flush(Writer, Book, Category)
         check_owner_isolation(Writer)
+        check_iexact_expressions(Writer)
 
         with connection.cursor() as cursor:
             cursor.execute(
