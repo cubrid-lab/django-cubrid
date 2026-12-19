@@ -2,11 +2,12 @@
 
 An experimental Django ORM backend for CUBRID using [pycubrid](https://github.com/cubrid-lab/pycubrid).
 
-The first target is Django 5.2, Python 3.11 or later, and CUBRID 11.4. Install from
-this checkout while the package is in development.
+The first target is Django 5.2, Python 3.11 or later, and CUBRID 11.4. The package
+is not published yet, so install it from a checkout of this repository into your
+project's environment.
 
 ```sh
-python -m pip install -e .
+python -m pip install /path/to/django-cubrid
 ```
 
 Set your Django database engine to `django_pycubrid`.
@@ -43,11 +44,25 @@ class Meta:
     db_table = "existing_items"
 ```
 
+## Development setup
+
+Contributors use [uv](https://docs.astral.sh/uv/) 0.12.17, the version that the
+other CUBRID Lab Python projects pin, and the committed `uv.lock`.
+
+```sh
+uv --version                      # uv 0.12.17
+uv lock --check                   # fails when pyproject.toml changed without a lock refresh
+uv sync --locked --python 3.12    # creates .venv from the lock
+```
+
+After you change dependencies in `pyproject.toml`, run `uv lock` and commit the
+updated `uv.lock` with the change.
+
 ## Validation
 
 ```sh
-python -m unittest discover -s tests
-CUBRID_DATABASE=testdb CUBRID_PASSWORD='' python tests/live_smoke.py
+uv run --locked python -m unittest discover -s tests
+CUBRID_DATABASE=testdb CUBRID_PASSWORD='' uv run --locked python tests/live_smoke.py
 ```
 
 The live smoke test expects an empty, disposable CUBRID database and uses the
