@@ -29,6 +29,8 @@ follow [CONTRIBUTING.md](CONTRIBUTING.md); everything there applies to agents to
 uv lock --check
 make install       # uv sync --locked --python 3.12
 make test          # offline unit tests
+make lint          # ruff check src tests
+make format-check  # ruff format --check src tests
 make build         # uv build
 make live-smoke CUBRID_DATABASE=django_smoke CUBRID_PASSWORD=
 ```
@@ -42,7 +44,7 @@ for a throwaway container.
   maintainer-owned; don't open pull requests for them unless a maintainer asked.
 - Keep each change inside its issue's scope. Don't change dependency bounds, support
   ranges, the module name or CI gates as a side effect.
-- Run the offline tests before every push. Run the live smoke test only against an
+- Run `make lint`, `make format-check` and the offline tests before every push. Run the live smoke test only against an
   empty, disposable database, and report plainly in the pull request whether you
   ran it.
 - Never commit credentials or point a test at a shared database.

@@ -1,4 +1,4 @@
-.PHONY: help install test build live-smoke
+.PHONY: help install test lint format-check format build live-smoke
 
 # Every target runs through uv and the committed uv.lock; nothing uses the system pip.
 UV ?= uv
@@ -12,6 +12,16 @@ install: ## Create .venv from uv.lock (fails if the lock is stale)
 
 test: ## Run the offline unit tests (no database or credentials needed)
 	$(UV) run --locked python -m unittest discover -s tests
+
+lint: ## Run the Ruff linter on src and tests (never modifies files)
+	$(UV) run --locked ruff check src tests
+
+format-check: ## Check Ruff formatting of src and tests (never modifies files)
+	$(UV) run --locked ruff format --check src tests
+
+format: ## Apply Ruff lint fixes and formatting to src and tests
+	$(UV) run --locked ruff check --fix src tests
+	$(UV) run --locked ruff format src tests
 
 build: ## Build the wheel and sdist into dist/
 	$(UV) build

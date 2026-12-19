@@ -86,7 +86,9 @@ def main():
                         if "update is not authorized" not in str(exc).lower():
                             raise
                     else:
-                        raise AssertionError("The reader could update a table with only SELECT granted.")
+                        raise AssertionError(
+                            "The reader could update a table with only SELECT granted."
+                        )
                     assert ExistingItem.objects.get(pk=1).name == "existing record"
                 finally:
                     connections["reader"].close()
