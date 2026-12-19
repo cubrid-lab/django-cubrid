@@ -56,3 +56,8 @@ class Book(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["author", "headline"], name="book_author_headline_uniq")
         ]
+
+
+class Category(models.Model):
+    name = models.CharField(max_length=50)
+    parent = models.ForeignKey("self", models.CASCADE, null=True)

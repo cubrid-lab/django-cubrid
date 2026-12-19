@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from django.conf import settings
 from django.db.backends.base.base import BaseDatabaseWrapper
@@ -16,6 +16,9 @@ from django.db.models.expressions import Exists, Expression, ExpressionWrapper, 
 from django.db.models.lookups import Lookup
 from django.db.models.sql.where import WhereNode
 from django.utils import timezone
+
+if TYPE_CHECKING:
+    from .introspection import DatabaseIntrospection
 
 
 # EXTRACT(<unit> FROM ...) units that match Django's lookup names directly.
@@ -73,13 +76,24 @@ class DatabaseOperations(BaseDatabaseOperations):
         allow_cascade: bool = False,
     ) -> list[str]:
         # Used by the flush command and by TransactionTestCase between tests. Sequence
-        # resets are not supported (DatabaseFeatures.supports_sequence_reset is False),
-        # and relations aren't supported yet, so a plain DELETE per table is enough.
-        return [
-            f"{style.SQL_KEYWORD('DELETE')} {style.SQL_KEYWORD('FROM')} "
-            f"{style.SQL_FIELD(self.quote_name(table))}"
-            for table in tables
+        # resets are not supported (DatabaseFeatures.supports_sequence_reset is False).
+        # CUBRID checks foreign keys on every statement and can't defer them, so rows
+        # are deleted from referencing tables first. Nullable keys that point back
+        # into a cycle (or at their own table) are set to NULL before the deletes.
+        tables = list(tables)
+        introspection = cast("DatabaseIntrospection", self.connection.introspection)
+        keys = introspection._flush_foreign_keys(tables)
+        order, to_clear = flush_order(tables, keys)
+        update, set_, delete, from_ = (
+            style.SQL_KEYWORD(word) for word in ("UPDATE", "SET", "DELETE", "FROM")
+        )
+        statements = [
+            f"{update} {style.SQL_FIELD(self.quote_name(table))} {set_} "
+            f"{style.SQL_FIELD(self.quote_name(column))} = {style.SQL_KEYWORD('NULL')}"
+            for table, column in to_clear
         ]
+        statements += [f"{delete} {from_} {style.SQL_FIELD(self.quote_name(t))}" for t in order]
+        return statements
 
     def conditional_expression_supported_in_where_clause(self, expression: Any) -> bool:
         # BooleanField is a SMALLINT column, which CUBRID rejects as a bare WHERE
@@ -203,3 +217,47 @@ class DatabaseOperations(BaseDatabaseOperations):
                 target,
             )
         return sql, params
+
+
+def flush_order(
+    tables: Sequence[str], keys: Sequence[tuple[str, str, str, bool]]
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """Order tables so referencing tables are emptied before the tables they reference.
+
+    ``keys`` holds (table, column, referenced table, nullable) for foreign keys among
+    ``tables``. Returns the delete order and the nullable (table, column) pairs to set
+    to NULL first: keys that reference their own table, and keys among tables that
+    reference each other in a cycle. A cycle of NOT NULL keys can't be flushed with
+    plain DELETE statements; those tables come last, by name.
+    """
+    to_clear = {(table, column) for table, column, target, nullable in keys if table == target}
+    edges = [(table, column, target, nullable) for table, column, target, nullable in keys]
+    order: list[str] = []
+    remaining = set(tables)
+    while remaining:
+        live = [
+            (table, target)
+            for table, column, target, _ in edges
+            if table != target and (table, column) not in to_clear
+        ]
+        ready = sorted(
+            t
+            for t in remaining
+            if not any(target == t and table in remaining for table, target in live)
+        )
+        if ready:
+            order.extend(ready)
+            remaining.difference_update(ready)
+            continue
+        # Every remaining table is referenced from another remaining table: break the
+        # cycle by clearing the nullable keys among them, or give up if there are none.
+        breakable = {
+            (table, column)
+            for table, column, target, nullable in edges
+            if nullable and table in remaining and target in remaining
+        } - to_clear
+        if not breakable:
+            order.extend(sorted(remaining))
+            break
+        to_clear |= breakable
+    return order, sorted(to_clear)

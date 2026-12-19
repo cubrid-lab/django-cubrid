@@ -15,6 +15,7 @@ if not settings.configured:
 from django.db import connections, models
 
 from django_pycubrid.introspection import FieldInfo
+from django_pycubrid.operations import flush_order
 
 
 class Shelf(models.Model):
@@ -95,7 +96,8 @@ class IntrospectionTypeTests(TestCase):
         cases = [
             (self.info("INTEGER", autofield=True), "AutoField"),
             (self.info("BIGINT", autofield=True), "BigAutoField"),
-            (self.info("SMALLINT", autofield=True), "SmallAutoField"),
+            # The catalog reports SMALLINT columns as "SHORT".
+            (self.info("SHORT", autofield=True), "SmallAutoField"),
             (self.info("STRING", 1073741823), "TextField"),
             (self.info("STRING", 30), "CharField"),
             (self.info("NUMERIC"), "DecimalField"),
@@ -107,3 +109,32 @@ class IntrospectionTypeTests(TestCase):
                 self.assertEqual(
                     introspection.get_field_type(description.type_code, description), expected
                 )
+
+
+class FlushOrderTests(TestCase):
+    def test_tables_without_keys_keep_name_order(self):
+        self.assertEqual(flush_order(["b", "a"], []), (["a", "b"], []))
+
+    def test_referencing_tables_are_emptied_first(self):
+        keys = [("book", "author_id", "writer", False), ("book", "editor_id", "writer", True)]
+        self.assertEqual(flush_order(["writer", "book"], keys), (["book", "writer"], []))
+
+    def test_nullable_self_reference_is_cleared_first(self):
+        keys = [("category", "parent_id", "category", True)]
+        self.assertEqual(
+            flush_order(["category"], keys), (["category"], [("category", "parent_id")])
+        )
+
+    def test_cycle_is_broken_at_its_nullable_key(self):
+        keys = [
+            ("a", "b_id", "b", True),
+            ("b", "a_id", "a", False),
+            ("a", "p_id", "p", False),
+        ]
+        order, to_clear = flush_order(["p", "b", "a"], keys)
+        self.assertEqual(to_clear, [("a", "b_id")])
+        self.assertEqual(order, ["b", "a", "p"])
+
+    def test_not_null_cycle_falls_back_to_name_order(self):
+        keys = [("a", "b_id", "b", False), ("b", "a_id", "a", False)]
+        self.assertEqual(flush_order(["b", "a"], keys), (["a", "b"], []))

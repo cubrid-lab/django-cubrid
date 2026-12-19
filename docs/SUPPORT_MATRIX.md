@@ -75,9 +75,11 @@ Status values:
 | Introspection | `get_table_list` (`table_names()`) | Verified | `tests/live_smoke.py` |
 | Introspection | `get_table_description`, `get_sequences`, `get_relations`, `get_constraints`, `get_primary_key_column`; collations reported only when they differ from the database default | Verified | `check_schema`, `tests/test_schema.py` |
 | Introspection | `inspectdb` (auto fields, `CharField` lengths, `ForeignKey`, `unique_together`) | Verified on the smoke schema | `check_schema` |
+| Introspection | Only the connected user's own tables are introspected, also for `DBA`, which sees every owner's tables in the catalog | Verified | `check_owner_isolation` |
 | Management | `manage.py test` with a pre-created, empty `TEST.NAME` database; `--keepdb`; teardown drops only Django's tables | Verified with `TransactionTestCase` and `TestCase` | `tests/live_test_runner.py`, `tests/test_creation.py` |
 | Management | `manage.py test --parallel` | Not supported (databases can't be cloned) | — |
-| Management | `flush` command and `TransactionTestCase` table flushing (`DELETE FROM` per table) | Verified | `tests/live_test_runner.py` |
+| Management | `flush` command and `TransactionTestCase` table flushing, with rows in tables that reference each other or themselves (referencing tables emptied first; nullable self or cyclic keys set to `NULL`) | Verified | `tests/live_test_runner.py`, `check_flush`, `FlushOrderTests` |
+| Management | Flushing tables that form a cycle of `NOT NULL` foreign keys | Not supported (CUBRID can't defer foreign key checks) | — |
 | Management | `manage.py dbshell` | Not supported | #22 |
 | Upstream | Django's own test suite | Not run | #24 |
 

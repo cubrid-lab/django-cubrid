@@ -421,6 +421,43 @@ def check_schema(Writer, Book):
     Writer.objects.all().delete()
 
 
+def check_flush(Writer, Book, Category):
+    """flush empties tables that reference each other and themselves, with rows."""
+    from django.core.management.color import no_style
+
+    author = Writer.objects.create(name="Flush", email="flush@example.com")
+    Book.objects.create(headline="Flushed", author=author, editor=author)
+    root = Category.objects.create(name="root")
+    child = Category.objects.create(name="child", parent=root)
+    Category.objects.create(name="grandchild", parent=child)
+    tables = [Writer._meta.db_table, Category._meta.db_table, Book._meta.db_table]
+    statements = connection.ops.sql_flush(no_style(), tables)
+    connection.ops.execute_sql_flush(statements)
+    for model in (Writer, Book, Category):
+        assert not model.objects.exists(), (model, statements)
+
+
+def check_owner_isolation(Writer):
+    """Introspection as DBA ignores another user's table with the same name."""
+    owner = f"django_other_{uuid4().hex[:8]}"
+    table = Writer._meta.db_table
+    with connection.cursor() as cursor:
+        cursor.execute(f"CREATE USER {owner}")
+        try:
+            cursor.execute(f"CREATE TABLE {owner}.{table} (other INT, extra INT)")
+            cursor.execute(f"CREATE INDEX other_owner_idx ON {owner}.{table} (other)")
+            introspection = connection.introspection
+            columns = [row.name for row in introspection.get_table_description(cursor, table)]
+            assert columns == ["id", "name", "email"], columns
+            constraints = introspection.get_constraints(cursor, table)
+            assert "other_owner_idx" not in constraints, constraints
+            names = introspection.table_names(cursor)
+            assert names.count(table) == 1, names
+        finally:
+            cursor.execute(f"DROP TABLE IF EXISTS {owner}.{table}")
+            cursor.execute(f"DROP USER {owner}")
+
+
 def main():
     reader = f"django_reader_{uuid4().hex[:8]}"
     database = {
@@ -443,7 +480,7 @@ def main():
     )
     django.setup()
 
-    from smoke_app.models import Book, Event, ExistingItem, Item, Typed, Writer
+    from smoke_app.models import Book, Category, Event, ExistingItem, Item, Typed, Writer
 
     if connection.introspection.table_names():
         raise RuntimeError("The smoke test requires an empty, disposable database.")
@@ -484,6 +521,8 @@ def main():
         check_dates(Event)
         check_field_types(Typed)
         check_schema(Writer, Book)
+        check_flush(Writer, Book, Category)
+        check_owner_isolation(Writer)
 
         with connection.cursor() as cursor:
             cursor.execute(
@@ -534,6 +573,7 @@ def main():
         assert Event._meta.db_table not in tables
         assert Typed._meta.db_table not in tables
         assert not {Writer._meta.db_table, Book._meta.db_table, "smoke_app_author"} & set(tables)
+        assert Category._meta.db_table not in tables
         print("PASS: CUBRID", ".".join(map(str, connection.get_database_version())))
     finally:
         connection.close()

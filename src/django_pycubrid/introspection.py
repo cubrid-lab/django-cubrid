@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, NamedTuple, cast
 
 from django.db.backends.base.introspection import BaseDatabaseIntrospection, TableInfo
@@ -57,9 +58,8 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
 
     def get_field_type(self, data_type: Any, description: Any) -> str:
         if description.is_autofield:
-            return {"SMALLINT": "SmallAutoField", "BIGINT": "BigAutoField"}.get(
-                data_type, "AutoField"
-            )
+            # db_attribute reports SMALLINT columns as "SHORT".
+            return {"SHORT": "SmallAutoField", "BIGINT": "BigAutoField"}.get(data_type, "AutoField")
         field_type: str = super().get_field_type(data_type, description)
         if field_type == "CharField" and description.internal_size == _TEXT_LENGTH:
             return "TextField"
@@ -69,7 +69,12 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         # The base signature allows None, but Django always passes an open cursor
         # (BaseDatabaseIntrospection.table_names opens one when given none).
         cursor = cast(CursorWrapper, cursor)
-        cursor.execute("SELECT class_name, class_type FROM db_class WHERE is_system_class = 'NO'")
+        # The catalog shows every owner's tables to DBA; unqualified names in SQL resolve
+        # to the connected user's own tables, so list only those.
+        cursor.execute(
+            "SELECT class_name, class_type FROM db_class "
+            "WHERE is_system_class = 'NO' AND owner_name = CURRENT_USER"
+        )
         return [
             TableInfo(name, "v" if kind == "VCLASS" else "t") for name, kind in cursor.fetchall()
         ]
@@ -84,8 +89,8 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         (default_collation,) = cursor.fetchone()
         cursor.execute(
             "SELECT attr_name, data_type, prec, scale, is_nullable, default_value, collation "
-            "FROM db_attribute WHERE class_name = %s AND attr_type = 'INSTANCE' "
-            "ORDER BY def_order",
+            "FROM db_attribute WHERE class_name = %s AND owner_name = CURRENT_USER "
+            "AND attr_type = 'INSTANCE' ORDER BY def_order",
             [table_name],
         )
         description = []
@@ -113,7 +118,8 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         cursor = cast(CursorWrapper, cursor)
         # AUTO_INCREMENT columns own a serial named <table>_ai_<column>.
         cursor.execute(
-            "SELECT attr_name FROM db_serial WHERE class_name = %s AND attr_name IS NOT NULL",
+            "SELECT attr_name FROM db_serial WHERE class_name = %s AND attr_name IS NOT NULL "
+            "AND SUBSTRING_INDEX(unique_name, '.', 1) = LOWER(CURRENT_USER)",
             [table_name],
         )
         return [{"table": table_name, "column": column} for (column,) in cursor.fetchall()]
@@ -135,7 +141,9 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
             "k.key_attr_name, k.asc_desc "
             "FROM db_index i JOIN db_index_key k "
             "ON k.index_name = i.index_name AND k.class_name = i.class_name "
-            "WHERE i.class_name = %s ORDER BY i.index_name, k.key_order",
+            "AND k.owner_name = i.owner_name "
+            "WHERE i.class_name = %s AND i.owner_name = CURRENT_USER "
+            "ORDER BY i.index_name, k.key_order",
             [table_name],
         )
         foreign_keys = {
@@ -166,6 +174,37 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
             constraints[name]["columns"].append(column)
             constraints[name]["orders"].append(order)
         return constraints
+
+    def _flush_foreign_keys(self, tables: Sequence[str]) -> list[tuple[str, str, str, bool]]:
+        """(table, column, referenced table, column is nullable) for keys among tables."""
+        if not tables:
+            return []
+        placeholders = ", ".join(["%s"] * len(tables))
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT DISTINCT class_name FROM db_index WHERE is_foreign_key = 'YES' "
+                f"AND owner_name = CURRENT_USER AND class_name IN ({placeholders})",
+                list(tables),
+            )
+            referencing = sorted(name for (name,) in cursor.fetchall())
+            keys = [
+                (table, column, target)
+                for table in referencing
+                for _, column, target, _ in self._foreign_keys(table)
+                if target in tables
+            ]
+            nullable: set[tuple[str, str]] = set()
+            if keys:
+                cursor.execute(
+                    "SELECT class_name, attr_name FROM db_attribute "
+                    f"WHERE owner_name = CURRENT_USER AND class_name IN ({placeholders}) "
+                    "AND is_nullable = 'YES'",
+                    list(tables),
+                )
+                nullable = {(table, column) for table, column in cursor.fetchall()}
+        return [
+            (table, column, target, (table, column) in nullable) for table, column, target in keys
+        ]
 
     def _foreign_keys(self, table_name: str) -> list[tuple[str, str, str, str]]:
         """(constraint name, column, referenced table, referenced column) for each key."""
