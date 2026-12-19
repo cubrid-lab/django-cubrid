@@ -11,7 +11,7 @@ declared without measurement or not supported yet. There is no public release ye
 | Python | `>=3.11` | 3.12 (3.12.16 on GitHub-hosted Ubuntu) | not pinned; contributors use `--python 3.12` |
 | Django | `>=5.2,<5.3` | 5.2.20 | 5.2.20 |
 | pycubrid | `>=1.18,<2` | 1.18.0 | 1.18.0 |
-| CUBRID server | 11.4 (README target) | 11.4.7.1995, image `cubrid/cubrid:11.4@sha256:a8c8792f…` | — |
+| CUBRID server | 11.4 (`DatabaseFeatures.minimum_database_version`) | 11.4.7.1995, image `cubrid/cubrid:11.4@sha256:a8c8792f…` | — |
 
 Python 3.11 and 3.13 are declared but not run in CI yet (#23). Other CUBRID releases
 are untested.
@@ -49,7 +49,8 @@ Status values:
 | Queries | `gt`, `gte`, `lt`, `lte` lookups | Declared | `DatabaseWrapper.operators` |
 | Queries | `in` lookup | Declared (compiles with Django's generic lookup) | — |
 | Queries | `contains`, `startswith`, `iexact` and other pattern lookups, `regex` | Not supported (fails while compiling the query) | #16 |
-| Queries | Date/time extraction and truncation (`__year`, `dates()`, `Trunc`, `Extract`) | Not supported (`NotImplementedError`) | #17 |
+| Queries | Date/time extraction and truncation (`__month`, `__day`, `dates()`, `Trunc`, `Extract`) | Not supported (`NotImplementedError`) | #17 |
+| Queries | Plain `__year` filter (Django turns it into a `BETWEEN` range) | Declared | — |
 | Queries | Window functions, `INTERSECT`, `EXCEPT` | Not supported (feature flags off) | — |
 | Transactions | `transaction.atomic()` rollback | Verified | `tests/live_smoke.py` |
 | Transactions | `transaction.atomic()` commit | Declared | #10 |
