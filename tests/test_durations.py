@@ -172,3 +172,15 @@ class DurationConverterTests(TestCase):
         self.assertEqual(convert(1_500_000, None, connection), timedelta(seconds=1.5))
         self.assertEqual(convert(Decimal("2160000000.0"), None, connection), timedelta(minutes=36))
         self.assertIsNone(convert(None, None, connection))
+
+    def test_large_decimals_keep_every_microsecond(self):
+        connection = connections["default"]
+        convert = connection.ops.convert_durationfield_value
+        # 2**53 + 1 microseconds is not representable as a float.
+        value = convert(Decimal("9007199254740993.0"), None, connection)
+        self.assertEqual(value, timedelta(microseconds=9_007_199_254_740_993))
+        # Fractions round half to even, as timedelta rounds a float.
+        self.assertEqual(convert(Decimal("2.5"), None, connection), timedelta(microseconds=2))
+        self.assertEqual(convert(Decimal("3.5"), None, connection), timedelta(microseconds=4))
+        self.assertEqual(convert(Decimal("-1.4"), None, connection), timedelta(microseconds=-1))
+        self.assertEqual(convert(1.5, None, connection), timedelta(microseconds=2))

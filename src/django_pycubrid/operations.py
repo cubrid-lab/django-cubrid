@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Decimal
 from typing import TYPE_CHECKING, Any, cast
 
 from django.conf import settings
@@ -190,6 +190,11 @@ class DatabaseOperations(BaseDatabaseOperations):
             return None
         if isinstance(value, int):
             return timedelta(microseconds=value)
+        if isinstance(value, Decimal):
+            # Rounded to whole microseconds directly: going through float would lose
+            # precision past 2**53 microseconds (about 285 years). Half to even, as
+            # timedelta rounds a float.
+            return timedelta(microseconds=int(value.to_integral_value(ROUND_HALF_EVEN)))
         return timedelta(microseconds=float(value))
 
     # Duration arithmetic. DurationField is stored as BIGINT microseconds
