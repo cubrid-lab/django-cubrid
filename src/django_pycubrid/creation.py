@@ -10,11 +10,17 @@ The first run creates a marker table, ``django_pycubrid_test_marker``, in the te
 database. ``--keepdb`` reuses a non-empty database only when it has that marker, so a
 ``TEST NAME`` that points at a real database by mistake is refused before anything
 changes it.
+
+The marker is recognised by its exact layout as well as its name: one ``created_at
+DATETIME`` column that allows NULL, and no rows. The runner never writes to it, so a
+marker made by an earlier version, or by hand as the README shows, still matches. A
+table or view with the marker's name that doesn't match isn't the runner's: the runner
+refuses the database and never drops that table.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
@@ -26,6 +32,9 @@ from django.db.backends.utils import CursorWrapper
 
 # Marks a database that the test runner prepared; --keepdb reuses only such a database.
 TEST_MARKER_TABLE = "django_pycubrid_test_marker"
+TEST_MARKER_DDL = f"CREATE TABLE {TEST_MARKER_TABLE} (created_at DATETIME)"
+# db_attribute rows (attr_name, attr_type, data_type, is_nullable) of that table.
+_TEST_MARKER_COLUMNS = [("created_at", "INSTANCE", "DATETIME", "YES")]
 
 
 class DatabaseCreation(BaseDatabaseCreation):
@@ -70,6 +79,15 @@ class DatabaseCreation(BaseDatabaseCreation):
                         "creates, so it may not be a test database. Check TEST NAME."
                     )
                 marked = TEST_MARKER_TABLE in kinds
+                if marked and not _is_runner_marker(cursor, self.connection.ops.quote_name):
+                    # Checked before any statement that changes the database, and with
+                    # or without --keepdb: a same-named table isn't the runner's.
+                    raise ImproperlyConfigured(
+                        f"The test database {test_name!r} for alias {alias!r} has a table "
+                        f"named {TEST_MARKER_TABLE} that the test runner didn't create (its "
+                        "marker has a single created_at DATETIME column and no rows), so "
+                        "it may not be a test database. Check TEST NAME."
+                    )
                 # A database with only the marker is one an earlier run left empty.
                 # Another owner's tables count too: a DBA sees them in the catalog, and
                 # they show that the database is in use.
@@ -92,7 +110,7 @@ class DatabaseCreation(BaseDatabaseCreation):
                         "test database it prepared, so it may not be a test database. "
                         "Check TEST NAME. If it is your test database, empty it and run the "
                         "tests once without --keepdb, or create the marker yourself: "
-                        f"CREATE TABLE {TEST_MARKER_TABLE} (created_at DATETIME)."
+                        f"{TEST_MARKER_DDL}."
                     )
                 if not marked:
                     cursor.execute(
@@ -120,20 +138,32 @@ class DatabaseCreation(BaseDatabaseCreation):
             )
         introspection = self.connection.introspection
         with self.connection.cursor() as cursor:
-            existing = set(introspection.table_names(cursor, include_views=True))
+            own = introspection.get_table_list(cursor)
+            existing = {info.name for info in own}
             # CUBRID stores identifiers in lower case, so compare case-insensitively.
             created = {
                 name.lower() for name in introspection.django_table_names(include_views=True)
             }
             created.add("django_migrations")
             created.update(name.lower() for name in _cache_tables())
+            # The marker's name is left to the check below, even if a model or a cache
+            # uses it.
+            created.discard(TEST_MARKER_TABLE)
             to_drop = sorted(name for name in existing if name.lower() in created)
             # The marker goes with the last table of any owner: a database that tables
-            # Django didn't create keep non-empty stays recognisable to --keepdb.
-            others = {name for name in existing if name.lower() != TEST_MARKER_TABLE}
+            # Django didn't create keep non-empty stays recognisable to --keepdb. A
+            # same-named table that isn't the runner's marker is never dropped.
+            markers = {
+                info.name
+                for info in own
+                if info.type == "t" and info.name.lower() == TEST_MARKER_TABLE
+            }
+            if markers and not _is_runner_marker(cursor, self.connection.ops.quote_name):
+                markers = set()
+            others = existing - markers
             other_owners = _other_owners_classes(cursor)
             if others <= set(to_drop) and not other_owners:
-                to_drop += sorted(name for name in existing if name not in others)
+                to_drop += sorted(markers)
             if to_drop:
                 names = ", ".join(self.connection.ops.quote_name(name) for name in to_drop)
                 cursor.execute(f"DROP TABLE IF EXISTS {names} CASCADE CONSTRAINTS")
@@ -141,18 +171,22 @@ class DatabaseCreation(BaseDatabaseCreation):
                 sorted(
                     name
                     for name in introspection.table_names(cursor, include_views=True)
-                    if name.lower() != TEST_MARKER_TABLE
+                    if name not in markers
                 )
                 + other_owners
             )
         self.connection.close()
         self._prepared_test_db = None
         if remaining and verbosity >= 1:
+            kept_marker = (
+                f", and kept the {TEST_MARKER_TABLE} table so that --keepdb can reuse it"
+                if markers
+                else ""
+            )
             self.log(
                 f"Left {len(remaining)} tables in {test_database_name!r} that Django didn't "
-                f"create ({', '.join(remaining)}), and kept the {TEST_MARKER_TABLE} "
-                "table so that --keepdb can reuse it; a run without --keepdb needs those "
-                "tables removed."
+                f"create ({', '.join(remaining)}){kept_marker}; a run without --keepdb "
+                "needs those tables removed."
             )
 
     @contextmanager
@@ -173,6 +207,24 @@ class DatabaseCreation(BaseDatabaseCreation):
             yield test_connection
         finally:
             test_connection.close()
+
+
+def _is_runner_marker(cursor: CursorWrapper, quote_name: Callable[[str], str]) -> bool:
+    """Whether the connected user's TEST_MARKER_TABLE is the table the runner creates.
+
+    The runner's marker has exactly one column, ``created_at DATETIME`` (nullable), and
+    no rows; a table that only shares its name differs in one of these.
+    """
+    cursor.execute(
+        "SELECT attr_name, attr_type, data_type, is_nullable FROM db_attribute "
+        "WHERE class_name = %s AND owner_name = CURRENT_USER ORDER BY def_order",
+        [TEST_MARKER_TABLE],
+    )
+    if [tuple(row) for row in cursor.fetchall()] != _TEST_MARKER_COLUMNS:
+        return False
+    cursor.execute(f"SELECT COUNT(*) FROM {quote_name(TEST_MARKER_TABLE)}")
+    row = cursor.fetchone()
+    return row is not None and row[0] == 0
 
 
 def _other_owners_classes(cursor: CursorWrapper) -> list[str]:
