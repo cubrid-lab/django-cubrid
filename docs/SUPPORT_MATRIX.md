@@ -38,7 +38,8 @@ Status values:
 | Connection | `AUTOCOMMIT` setting and `set_autocommit()` reach the driver | Verified (offline) | `AutocommitTests` |
 | Connection | `is_usable()` pings with `reconnect=False`; a driver error means unusable | Verified (offline) | `UsabilityTests` |
 | Cursor | `%s` placeholders converted to `?`, `%%` kept as `%` | Verified (offline) | `test_percent_escapes_and_placeholders` |
-| Cursor | Named (`%(name)s`) parameters | Not supported, raises `NotSupportedError` | `test_named_parameters_fail_explicitly` |
+| Cursor | Named (`%(name)s`) parameters | Not supported, raises `NotSupportedError` (`supports_paramstyle_pyformat = False`) | `test_named_parameters_fail_explicitly` |
+| Queries | Table-less `SELECT` with a `WHERE` clause (Django adds `bare_select_suffix`, `FROM db_root`, as it adds `FROM DUAL` on Oracle) | Declared; the upstream `backends` test `test_queries_bare_where` passes in a local run | `DatabaseFeatures.bare_select_suffix` |
 | Migrations | `CreateModel` and reversing it (drop table) | Verified | `tests/live_smoke.py` |
 | Migrations | Django's `django_migrations` table | Verified | `tests/live_smoke.py` |
 | Migrations | `AddField` (nullable, and `NOT NULL` with a default on a table with rows), `AlterField` (type, length, `NULL` to `NOT NULL` with a default, `db_index`), `RemoveField`, `RenameField`, `RenameModel`, `AddIndex`/`RemoveIndex` (with `DESC` columns), `AddConstraint` with `UniqueConstraint`, `unique=True`, `ForeignKey` (created and added later), each applied and reversed | Verified | `tests/live_smoke.py` (`check_schema`, migrations `0004`, `0005`), `tests/test_schema.py` |
@@ -77,6 +78,7 @@ Status values:
 | Introspection | `get_table_list` (`table_names()`) | Verified | `tests/live_smoke.py` |
 | Introspection | `get_table_description`, `get_sequences`, `get_relations`, `get_constraints`, `get_primary_key_column`; collations reported only when they differ from the database default | Verified | `check_schema`, `tests/test_schema.py` |
 | Introspection | `inspectdb` (auto fields, `CharField` lengths, `ForeignKey`, `unique_together`) | Verified on the smoke schema | `check_schema` |
+| Introspection | Mixed-case `db_table` and `db_column` (CUBRID stores identifiers in lower case; quoted identifiers are case-insensitive): `CreateModel`, `AlterField`, `AddField`, `RenameField`, a column rename, `AddIndex` and `UniqueConstraint` with mixed-case names, introspection (`identifier_converter` lower-cases names; table and column names are reported in lower case), raw queries, `flush` and reversing the migrations. A rename that only changes the case of a table or column name changes nothing in the database | Verified | `check_mixed_case_identifiers` (`tests/smoke_case`), `IdentifierCaseTests`, `SchemaSqlTests` |
 | Introspection | Only the connected user's own tables are introspected, also for `DBA`, which sees every owner's tables in the catalog | Verified | `check_owner_isolation` |
 | Management | `manage.py test` with a pre-created, empty `TEST.NAME` database; `--keepdb`; teardown drops only Django's tables | Verified with `TransactionTestCase` and `TestCase` | `tests/live_test_runner.py`, `tests/test_creation.py` |
 | Management | `manage.py test --parallel` | Not supported (databases can't be cloned) | — |
@@ -85,7 +87,7 @@ Status values:
 | Management | `manage.py dbshell` runs `csql -C -u USER NAME@HOST [parameters]`; the password is never passed on the command line, and csql asks for it on a terminal | Verified against csql 11.4.7 | `DbshellTests`; manual run recorded in the pull request |
 | Management | `dbshell` with a non-default server port | Not supported: csql connects through the CUBRID master process (`cubrid_port_id`), not the broker `PORT` | — |
 | Upstream | Django 5.2.20 test modules `basic`, `lookup`, `transactions`, `null_queries`, `dates`, `datetimes`, `ordering`, `get_or_create`, `aggregation`, `introspection` | 531 tests: pass, except 16 listed expected failures (`DatabaseFeatures.django_test_expected_failures`, with reasons); 21 tests skip themselves on feature flags | CI job "Django test suite subset", `tests/upstream/` |
-| Upstream | Modules `backends`, `update` and others | Not run: they stop during table setup (mixed-case table names, a foreign key to a non-primary-key `to_field`) | — |
+| Upstream | Modules `backends`, `update` and others | Not run in CI yet: the two table-setup blockers (mixed-case table names, a foreign key to a non-primary-key `to_field`) are handled now, but the modules haven't been run end to end | — |
 | Relations | `ForeignKey(to_field=...)` / `OneToOneField(to_field=...)` pointing at a unique column that isn't the primary key | Limitation, verified: CUBRID 11.4 accepts a foreign key only to the parent's primary key (inline, table constraint or `ALTER TABLE ... ADD CONSTRAINT`, also when the column is `UNIQUE` or has a unique index), so the column gets an index but no database constraint, as with `db_constraint=False`. Queries, joins and `on_delete` work; the database doesn't reject rows that point at a missing parent. The system check `cubrid.W001` warns about each such field; set `db_constraint=False` to acknowledge it | `check_non_pk_foreign_key` (`tests/smoke_tofield`), `NonPrimaryKeyForeignKeyTests` |
 
 ## Keeping this page accurate

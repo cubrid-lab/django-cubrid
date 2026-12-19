@@ -14,7 +14,7 @@ if not settings.configured:
 
 from django.db import connections, models
 
-from django_pycubrid.introspection import FieldInfo
+from django_pycubrid.introspection import FieldInfo, fold_identifier
 from django_pycubrid.operations import flush_order
 
 
@@ -114,12 +114,63 @@ class SchemaSqlTests(TestCase):
         sql = collected(lambda editor: editor.remove_index(Shelf, index))
         self.assertEqual(sql, ['DROP INDEX "shelf_label_idx" ON "schema_sql_shelf";'])
 
+    def test_table_rename_that_only_changes_case_is_skipped(self):
+        # CUBRID stores identifiers in lower case, so "Shelf" and "shelf" are one table.
+        sql = collected(lambda editor: editor.alter_db_table(Shelf, "Shelf_Items", "shelf_items"))
+        self.assertEqual(sql, [])
+        sql = collected(lambda editor: editor.alter_db_table(Shelf, "Shelf_Items", "Racks"))
+        self.assertEqual(sql, ['ALTER TABLE "Shelf_Items" RENAME TO "Racks";'])
+
+    def test_column_rename_that_only_changes_case_is_skipped(self):
+        old = Shelf._meta.get_field("label")
+        new = field(Shelf, "label", models.CharField(max_length=30, db_column="LABEL"))
+        sql = collected(lambda editor: editor.alter_field(Shelf, old, new))
+        self.assertEqual(sql, [])
+        new = field(Shelf, "label", models.CharField(max_length=40, db_column="Label"))
+        sql = collected(lambda editor: editor.alter_field(Shelf, old, new))
+        self.assertEqual(sql, ['ALTER TABLE "schema_sql_shelf" MODIFY "label" VARCHAR(40);'])
+
     def test_literal_defaults(self):
         editor = connections["default"].schema_editor(collect_sql=True)
         self.assertEqual(editor.prepare_default("it's"), "'it''s'")
         self.assertEqual(editor.prepare_default(b"\x00\xff"), "X'00ff'")
         self.assertEqual(editor.prepare_default(True), "1")
         self.assertEqual(editor.prepare_default(None), "NULL")
+
+
+class IdentifierCaseTests(TestCase):
+    def test_identifiers_compare_in_lower_case(self):
+        connection = connections["default"]
+        self.assertEqual(connection.introspection.identifier_converter("Mixed_Case"), "mixed_case")
+        self.assertTrue(connection.features.ignores_table_name_case)
+
+    def test_only_ascii_letters_are_folded(self):
+        # CUBRID stores "ÈABC" as "Èabc"; str.lower() would give "èabc".
+        connection = connections["default"]
+        self.assertEqual(fold_identifier("ÈABC_Ä1"), "Èabc_Ä1")
+        self.assertEqual(connection.introspection.identifier_converter("ÈABC"), "Èabc")
+
+    def test_introspection_looks_up_the_ascii_folded_name(self):
+        connection = connections["default"]
+        cursor = mock.Mock()
+        cursor.fetchall.return_value = []
+        connection.introspection.get_sequences(cursor, "ÈABC")
+        self.assertEqual(cursor.execute.call_args.args[1], ["Èabc"])
+
+    def test_renames_between_non_ascii_cases_are_kept(self):
+        sql = collected(lambda editor: editor.alter_db_table(Shelf, "Èabc", "èabc"))
+        self.assertEqual(sql, ['ALTER TABLE "Èabc" RENAME TO "èabc";'])
+        sql = collected(lambda editor: editor.alter_db_table(Shelf, "ÈABC", "Èabc"))
+        self.assertEqual(sql, [])
+
+    def test_column_renames_between_non_ascii_cases_are_kept(self):
+        old = field(Shelf, "label", models.CharField(max_length=30, db_column="Èlabel"))
+        new = field(Shelf, "label", models.CharField(max_length=30, db_column="èlabel"))
+        sql = collected(lambda editor: editor.alter_field(Shelf, old, new))
+        self.assertEqual(len(sql), 1, sql)
+        self.assertIn("RENAME", sql[0])
+        self.assertIn('"Èlabel"', sql[0])
+        self.assertIn('"èlabel"', sql[0])
 
 
 class NonPrimaryKeyForeignKeyTests(TestCase):

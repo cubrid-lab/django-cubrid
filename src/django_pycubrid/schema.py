@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from collections.abc import Sequence
 from typing import Any
 
@@ -8,6 +9,8 @@ from django.db import NotSupportedError
 from django.db.backends.base.schema import BaseDatabaseSchemaEditor
 from django.db.backends.ddl_references import Statement
 from django.db.models import Field, ForeignKey, Index, Model
+
+from .introspection import fold_identifier
 
 
 def references_non_primary_key(field: Field[Any, Any]) -> bool:
@@ -81,6 +84,22 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
             raise NotSupportedError(f"CUBRID has no mapping for {field.get_internal_type()}.")
         return column
 
+    def alter_db_table(self, model: type[Model], old_db_table: str, new_db_table: str) -> None:
+        # Django's ignores_table_name_case check compares with str.lower(), but CUBRID
+        # folds only ASCII letters: "Èabc" and "èabc" are two tables.
+        if fold_identifier(old_db_table) == fold_identifier(new_db_table):
+            return
+        self.execute(
+            self.sql_rename_table
+            % {
+                "old_table": self.quote_name(old_db_table),
+                "new_table": self.quote_name(new_db_table),
+            }
+        )
+        for sql in self.deferred_sql:
+            if isinstance(sql, Statement):
+                sql.rename_table_references(old_db_table, new_db_table)
+
     def execute(self, sql: Statement | str, params: Sequence[Any] | None = ()) -> None:
         if isinstance(sql, SkippedForeignKey):
             return
@@ -103,6 +122,14 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
         new_db_params: dict[str, Any],
         strict: bool = False,
     ) -> None:
+        if old_field.column != new_field.column and (
+            fold_identifier(old_field.column) == fold_identifier(new_field.column)
+        ):
+            # CUBRID stores identifiers in lower case and rejects renaming a column to
+            # its own name in another case ("has already been used"); it is the same
+            # column, so alter everything else and keep the name.
+            new_field = copy.copy(new_field)
+            new_field.column = old_field.column
         # Django creates a foreign key in AlterField only when it dropped one or the
         # old field had none (no relation or db_constraint=False). A key to a column
         # other than the primary key has db_constraint=True but no constraint in the
