@@ -9,7 +9,7 @@ import os
 from django.db import connection
 from django.test import TestCase, TransactionTestCase
 
-from django_pycubrid.creation import TEST_MARKER_TABLE
+from django_pycubrid.creation import TEST_MARKER_TABLE, _is_runner_marker
 
 from .models import Book, Category, Item, Writer
 
@@ -26,6 +26,8 @@ class TestDatabaseTests(TransactionTestCase):
 
     def test_the_test_database_is_marked(self):
         self.assertIn(TEST_MARKER_TABLE, connection.introspection.table_names())
+        with connection.cursor() as cursor:
+            self.assertTrue(_is_runner_marker(cursor, connection.ops.quote_name))
 
 
 class RelatedRowsFlushTests(TransactionTestCase):

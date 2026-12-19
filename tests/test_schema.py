@@ -90,6 +90,21 @@ class Volume(models.Model):
         indexes = [models.Index(fields=["-title"], name="Volume_Title_Idx")]
 
 
+class Rack(models.Model):
+    label = models.CharField(max_length=30, db_index=True)
+
+    class Meta:
+        app_label = "schema_sql"
+        db_table = "Rack"
+
+
+class RackSlot(models.Model):
+    rack = models.ForeignKey(Rack, models.CASCADE)
+
+    class Meta:
+        app_label = "schema_sql"
+
+
 def collected(action):
     connection = connections["default"]
     with connection.schema_editor(collect_sql=True, atomic=False) as editor:
@@ -169,6 +184,49 @@ class SchemaSqlTests(TestCase):
         new = field(Shelf, "label", models.CharField(max_length=40, db_column="Label"))
         sql = collected(lambda editor: editor.alter_field(Shelf, old, new))
         self.assertEqual(sql, ['ALTER TABLE "schema_sql_shelf" MODIFY "label" VARCHAR(40);'])
+
+    def test_case_only_table_rename_moves_deferred_references(self):
+        # The index and the foreign key are deferred until the end of the migration; a
+        # later real rename must find them under the spelling of the case-only one.
+        def rename(editor):
+            editor.create_model(Rack)
+            editor.create_model(RackSlot)
+            editor.alter_db_table(Rack, "Rack", "rack")
+            # Django fixes an index name the first time the statement is rendered, so
+            # ask the references instead of rendering them.
+            self.assertTrue(all(sql.references_table("rack") for sql in editor.deferred_sql))
+            editor.alter_db_table(Rack, "rack", "Shelves")
+
+        sql = collected(rename)
+        self.assertEqual(sql[2], 'ALTER TABLE "rack" RENAME TO "Shelves";')
+        self.assertRegex(sql[3], r'^CREATE INDEX "Shelves_label_\w+" ON "Shelves" \("label"\);$')
+        self.assertRegex(
+            sql[4],
+            r'^ALTER TABLE "schema_sql_rackslot" ADD CONSTRAINT "\w+_fk_Shelves_id" '
+            r'FOREIGN KEY \("rack_id"\) REFERENCES "Shelves" \("id"\);$',
+        )
+        self.assertEqual(len(sql), 5, sql)
+
+    def test_case_only_column_rename_moves_deferred_references(self):
+        label = Rack._meta.get_field("label")
+        upper = field(
+            Rack, "label", models.CharField(max_length=30, db_index=True, db_column="LABEL")
+        )
+        title = field(
+            Rack, "label", models.CharField(max_length=30, db_index=True, db_column="title")
+        )
+
+        def rename(editor):
+            editor.create_model(Rack)
+            editor.alter_field(Rack, label, upper)
+            self.assertTrue(
+                all(sql.references_column("Rack", "LABEL") for sql in editor.deferred_sql)
+            )
+            editor.alter_field(Rack, upper, title)
+
+        sql = collected(rename)
+        self.assertEqual(sql[1:-1], ['ALTER TABLE "Rack" RENAME COLUMN "LABEL" TO "title";'])
+        self.assertRegex(sql[-1], r'^CREATE INDEX "Rack_title_\w+" ON "Rack" \("title"\);$')
 
     def test_literal_defaults(self):
         editor = connections["default"].schema_editor(collect_sql=True)
@@ -571,3 +629,79 @@ class MixedCaseIndexNameTests(TestCase):
         with self.reported(constraints):
             names = editor._constraint_names(Volume, ["title"], index=True, exclude={"ÈIDX"})
         self.assertEqual(names, ["èidx", "other_idx"])
+
+
+class FlushForeignKeyOwnerTests(TestCase):
+    """Flush ordering follows only keys into tables that the connected user owns."""
+
+    # PKTABLE_NAME, PKCOLUMN_NAME, FKTABLE_NAME, FKCOLUMN_NAME, KEY_SEQ, UPDATE_RULE,
+    # DELETE_RULE, FK_NAME, PK_NAME. "a" has a NOT NULL key into another owner's "b";
+    # the connected user's own "b" has a NOT NULL key into "a".
+    imported_keys = {
+        "a": [["other.b", "id", "dba.a", "b_id", 1, 1, 1, "fk_a_b", "pk_b_id"]],
+        "b": [["dba.a", "id", "dba.b", "a_id", 1, 1, 1, "fk_b_a", "pk_a_id"]],
+    }
+
+    def patched(self, imported_keys=None, user="DBA"):
+        imported_keys = self.imported_keys if imported_keys is None else imported_keys
+        introspection = connections["default"].introspection
+        cursor = mock.MagicMock()
+        cursor.__enter__.return_value = cursor
+        # Referencing tables among the flushed ones, then their nullable columns.
+        cursor.fetchall.side_effect = [[(table,) for table in sorted(imported_keys)], []]
+        cursor.fetchone.return_value = (user,)
+        driver = mock.Mock()
+        driver.get_schema_info.side_effect = lambda kind, table: table
+        driver.fetch_schema_info.side_effect = lambda table: imported_keys[table]
+        return (
+            mock.patch.object(introspection.connection, "cursor", return_value=cursor),
+            mock.patch.object(introspection, "_driver", return_value=driver),
+        )
+
+    def test_key_into_another_owners_table_is_ignored(self):
+        introspection = connections["default"].introspection
+        cursor_patch, driver_patch = self.patched()
+        with cursor_patch, driver_patch:
+            keys = introspection._flush_foreign_keys(["a", "b"])
+        self.assertEqual(keys, [("b", "a_id", "a", False)])
+
+    def test_own_keys_count_qualified_or_not(self):
+        introspection = connections["default"].introspection
+        imported_keys = {
+            "a": [["b", "id", "dba.a", "b_id", 1, 1, 1, "fk_a_b", "pk_b_id"]],
+            "b": [["DBA.a", "id", "dba.b", "a_id", 1, 1, 1, "fk_b_a", "pk_a_id"]],
+        }
+        cursor_patch, driver_patch = self.patched(imported_keys)
+        with cursor_patch, driver_patch:
+            keys = introspection._flush_foreign_keys(["a", "b"])
+        self.assertEqual(keys, [("a", "b_id", "b", False), ("b", "a_id", "a", False)])
+
+    def test_owners_fold_like_identifiers(self):
+        # CUBRID folds only ASCII letters, so "ÈDBA" and "Èdba" are the same owner.
+        introspection = connections["default"].introspection
+        imported_keys = {
+            "a": [["èdba.b", "id", "Èdba.a", "b_id", 1, 1, 1, "fk_a_b", "pk_b_id"]],
+            "b": [["Èdba.a", "id", "Èdba.b", "a_id", 1, 1, 1, "fk_b_a", "pk_a_id"]],
+        }
+        cursor_patch, driver_patch = self.patched(imported_keys, user="ÈDBA")
+        with cursor_patch, driver_patch:
+            keys = introspection._flush_foreign_keys(["a", "b"])
+        self.assertEqual(keys, [("b", "a_id", "a", False)])
+
+    def test_cascading_flush_deletes_the_referencing_table_first(self):
+        connection = connections["default"]
+        introspection = connection.introspection
+        cursor_patch, driver_patch = self.patched()
+        with (
+            cursor_patch,
+            driver_patch,
+            mock.patch.object(introspection, "_foreign_key_edges", return_value=[("b", "a")]),
+        ):
+            statements = connection.ops.sql_flush(no_style(), ["a"], allow_cascade=True)
+        self.assertEqual(statements, ['DELETE FROM "b"', 'DELETE FROM "a"'])
+
+    def test_foreign_keys_still_report_the_bare_referenced_table(self):
+        introspection = connections["default"].introspection
+        _, driver_patch = self.patched()
+        with driver_patch:
+            self.assertEqual(introspection._foreign_keys("a"), [("fk_a_b", "b_id", "b", "id")])

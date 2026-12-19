@@ -39,7 +39,7 @@ def main():
     from django.db import connection
     from django.test.runner import DiscoverRunner
 
-    from django_pycubrid.creation import TEST_MARKER_TABLE
+    from django_pycubrid.creation import TEST_MARKER_DDL, TEST_MARKER_TABLE
 
     def tables(name):
         copy = connection.copy()
@@ -64,6 +64,16 @@ def main():
         try:
             with copy.cursor() as cursor:
                 cursor.execute(sql)
+        finally:
+            copy.close()
+
+    def rows(name, table):
+        copy = connection.copy()
+        copy.settings_dict["NAME"] = name
+        try:
+            with copy.cursor() as cursor:
+                cursor.execute(f"SELECT COUNT(*) FROM {table}")
+                return cursor.fetchone()[0]
         finally:
             copy.close()
 
@@ -99,6 +109,24 @@ def main():
         execute(test_name, f"DROP VIEW {TEST_MARKER_TABLE}")
     assert not tables(test_name), tables(test_name)
 
+    # Nor is a table with the marker's name but another layout, or the marker's layout
+    # with rows: the runner refuses the database with or without --keepdb and leaves the
+    # table and its rows alone.
+    for ddl, insert in (
+        (f"CREATE TABLE {TEST_MARKER_TABLE} (id INT)", "INSERT INTO {} VALUES (1)"),
+        (TEST_MARKER_DDL, "INSERT INTO {} VALUES (SYS_DATETIME)"),
+    ):
+        execute(test_name, ddl)
+        try:
+            execute(test_name, insert.format(TEST_MARKER_TABLE))
+            for keepdb in (False, True):
+                refused(keepdb, "that the test runner didn't create")
+            assert tables(test_name) == {TEST_MARKER_TABLE}, tables(test_name)
+            assert rows(test_name, TEST_MARKER_TABLE) == 1
+        finally:
+            execute(test_name, f"DROP TABLE {TEST_MARKER_TABLE}")
+    assert not tables(test_name), tables(test_name)
+
     # A normal run marks and migrates into the test database (runner_cases checks the
     # marker during the run) and empties it again afterwards, marker included.
     assert run(keepdb=False) == 0
@@ -122,7 +150,10 @@ def main():
     else:
         raise AssertionError("--keepdb reused a non-empty database without the marker.")
     assert tables(test_name) == unmarked, tables(test_name)
-    execute(test_name, f"CREATE TABLE {TEST_MARKER_TABLE} (created_at DATETIME)")
+    # A marker made by hand, as the README shows, is the runner's marker.
+    execute(test_name, TEST_MARKER_DDL)
+    assert tables(test_name) == kept
+    assert run(keepdb=True) == 0
     assert tables(test_name) == kept
 
     # Without --keepdb, a non-empty test database is refused before anything runs.
@@ -134,10 +165,17 @@ def main():
         raise AssertionError("A non-empty test database was accepted without --keepdb.")
     assert tables(test_name) == kept
 
-    # Clean up the kept tables the way the test runner does.
+    # Teardown never drops a table that only has the marker's name: swap the marker for
+    # such a table, and teardown drops Django's tables but keeps it with its row.
+    execute(test_name, f"DROP TABLE {TEST_MARKER_TABLE}")
+    execute(test_name, f"CREATE TABLE {TEST_MARKER_TABLE} (note VARCHAR(20))")
+    execute(test_name, f"INSERT INTO {TEST_MARKER_TABLE} VALUES ('user data')")
     connection.settings_dict["NAME"] = test_name
     connection.creation._destroy_test_db(test_name, verbosity=0)
     connection.settings_dict["NAME"] = main_name
+    assert tables(test_name) == {TEST_MARKER_TABLE}, tables(test_name)
+    assert rows(test_name, TEST_MARKER_TABLE) == 1
+    execute(test_name, f"DROP TABLE {TEST_MARKER_TABLE}")
     assert tables(test_name) == set(), tables(test_name)
 
     assert tables(main_name) == main_before, "The main database changed."

@@ -84,12 +84,62 @@ def _decimal_literal(value: Decimal) -> str:
     return str(value) if precision > 38 else format(value, "f")
 
 
-def sql_literal(value: Any) -> str:
+# A zone key pycubrid writes into a DATETIMETZ literal, and an alphabetic abbreviation
+# it appends for the second occurrence of a repeated wall time.
+_TZ_KEY = re.compile(r"[A-Za-z0-9_+/-]+")
+_TZ_ABBREV = re.compile(r"[A-Za-z]{3,6}")
+
+
+def _offset_zone(offset: timedelta) -> str:
+    sign = "-" if offset.days < 0 else "+"
+    minutes = abs(int(offset.total_seconds())) // 60
+    return f"{sign}{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def _zone(value: datetime, offset: timedelta) -> str:
+    # pycubrid 1.18 keeps the region of a tzinfo with an IANA key (zoneinfo.ZoneInfo),
+    # so CUBRID applies its own rules for that region. For the second occurrence of a
+    # repeated wall time (fold=1) the region alone would select the first one, so it
+    # adds the alphabetic abbreviation ("Europe/Zurich CET") when that differs from
+    # the first occurrence's, and otherwise uses the numeric offset. Other tzinfos,
+    # such as datetime.timezone, use the numeric offset.
+    key = getattr(value.tzinfo, "key", None)
+    if not isinstance(key, str) or not _TZ_KEY.fullmatch(key):
+        return _offset_zone(offset)
+    first = value.replace(fold=0)
+    second = value.replace(fold=1)
+    first_offset = first.utcoffset()
+    second_offset = second.utcoffset()
+    if (
+        first_offset is None
+        or second_offset is None
+        or first_offset <= second_offset
+        or not value.fold
+    ):
+        return key
+    name = second.tzname()
+    other = first.tzname()
+    if type(name) is str and type(other) is str and name != other and _TZ_ABBREV.fullmatch(name):
+        return f"{key} {name}"
+    return _offset_zone(second_offset)
+
+
+def _string_literal(value: str, no_backslash_escapes: bool) -> str:
+    # pycubrid's escape_string(): quotes are doubled; when the server processes
+    # backslash escapes (no_backslash_escapes=no), backslashes are doubled too and a
+    # CR or LF gets a backslash in front of it.
+    if not no_backslash_escapes:
+        value = value.replace("\\", "\\\\").replace("\r", "\\\r").replace("\n", "\\\n")
+    return "'" + value.replace("'", "''") + "'"
+
+
+def sql_literal(value: Any, *, no_backslash_escapes: bool = True) -> str:
     """Render a query parameter as a CUBRID literal, for display only.
 
     pycubrid binds parameters by writing them into the SQL text on the client; these
-    literals follow the same forms. Strings double their quotes: with CUBRID's default
-    ``no_backslash_escapes=yes`` a backslash is an ordinary character in a literal.
+    literals follow the same forms. Strings double their quotes; with
+    ``no_backslash_escapes=False`` (the server's ``no_backslash_escapes=no``) they
+    also escape backslashes, CR and LF, as pycubrid does on such a connection.
     DATETIME keeps milliseconds and TIME whole seconds, as the server stores them.
     """
     if value is None:
@@ -113,14 +163,12 @@ def sql_literal(value: Any) -> str:
         offset = value.utcoffset()
         if offset is None:
             return f"DATETIME'{text}'"
-        sign = "-" if offset.days < 0 else "+"
-        minutes = abs(int(offset.total_seconds())) // 60
-        return f"DATETIMETZ'{text} {sign}{minutes // 60:02d}:{minutes % 60:02d}'"
+        return f"DATETIMETZ'{text} {_zone(value, offset)}'"
     if isinstance(value, date):
         return f"DATE'{value.year:04d}-{value.month:02d}-{value.day:02d}'"
     if isinstance(value, time):
         return f"TIME'{value.hour:02d}:{value.minute:02d}:{value.second:02d}'"
-    return "'" + str(value).replace("'", "''") + "'"
+    return _string_literal(str(value), no_backslash_escapes)
 
 
 # Subtracting two values of the same temporal type returns an integer in this unit:
@@ -197,31 +245,53 @@ class DatabaseOperations(BaseDatabaseOperations):
             return "UPPER(%s)"
         return "%s"
 
+    def _literals(self, params: Sequence[Any]) -> list[str] | None:
+        # The literals pycubrid writes for these parameters in the backslash mode it
+        # negotiated for the open connection (it probes the server at connect time
+        # unless OPTIONS pins it). Without a known mode, None if any literal depends
+        # on it.
+        mode = getattr(self.connection.connection, "_no_backslash_escapes", None)
+        if isinstance(mode, bool):
+            return [sql_literal(param, no_backslash_escapes=mode) for param in params]
+        literals = [sql_literal(param) for param in params]
+        for param, literal in zip(params, literals):
+            if literal != sql_literal(param, no_backslash_escapes=False):
+                return None
+        return literals
+
     def last_executed_query(self, cursor: Any, sql: str, params: Any) -> str:
         # Used for connection.queries and the django.db.backends log; the statement
         # itself is always executed with parameters. Falls back to the base form
-        # ("QUERY = ... - PARAMS = ...") for executemany() parameter lists and anything
-        # whose placeholders don't line up with the parameters.
+        # ("QUERY = ... - PARAMS = ...") for executemany() parameter lists, anything
+        # whose placeholders don't line up with the parameters, and a parameter whose
+        # literal depends on a backslash mode that isn't known.
         if params is None:
             return sql
-        if isinstance(params, (list, tuple)) and not any(
-            isinstance(param, (list, tuple)) for param in params
+        if (
+            isinstance(params, (list, tuple))
+            and not any(isinstance(param, (list, tuple)) for param in params)
+            and sum(token == "%s" for token in PARAMETER_TOKEN.findall(sql)) == len(params)
         ):
-            literals = iter(params)
+            try:
+                rendered = self._literals(params)
+            except Exception:
+                # A parameter pycubrid can't bind either, such as one whose tzinfo
+                # raises; Django calls this while reporting the query's own error.
+                rendered = None
+            if rendered is not None:
+                literals = iter(rendered)
 
-            def render(match: re.Match[str]) -> str:
-                if match[0] == "%%":
-                    return "%"
-                literal = sql_literal(next(literals))
-                # A negative number right after a "-" would form "--", a line
-                # comment; pycubrid inserts a space there at execution, and so
-                # does this. No rendered literal ends with "-".
-                if literal.startswith("-") and sql[match.start() - 1 : match.start()] == "-":
-                    return " " + literal
-                return literal
+                def render(match: re.Match[str]) -> str:
+                    if match[0] == "%%":
+                        return "%"
+                    literal = next(literals)
+                    # A negative number right after a "-" would form "--", a line
+                    # comment; pycubrid inserts a space there at execution, and so
+                    # does this. No rendered literal ends with "-".
+                    if literal.startswith("-") and sql[match.start() - 1 : match.start()] == "-":
+                        return " " + literal
+                    return literal
 
-            count = sum(token == "%s" for token in PARAMETER_TOKEN.findall(sql))
-            if count == len(params):
                 return PARAMETER_TOKEN.sub(render, sql)
         result: str = super().last_executed_query(cursor, sql, params)
         return result

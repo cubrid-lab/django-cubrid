@@ -87,17 +87,21 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
         return column
 
     def alter_db_table(self, model: type[Model], old_db_table: str, new_db_table: str) -> None:
-        # Django's ignores_table_name_case check compares with str.lower(), but CUBRID
-        # folds only ASCII letters: "Èabc" and "èabc" are two tables.
-        if fold_identifier(old_db_table) == fold_identifier(new_db_table):
+        if old_db_table == new_db_table:
             return
-        self.execute(
-            self.sql_rename_table
-            % {
-                "old_table": self.quote_name(old_db_table),
-                "new_table": self.quote_name(new_db_table),
-            }
-        )
+        # Django's ignores_table_name_case check compares with str.lower(), but CUBRID
+        # folds only ASCII letters: "Èabc" and "èabc" are two tables. A rename that only
+        # changes ASCII case is the same table, so it needs no SQL, but the deferred
+        # statements still move to the new spelling: Django matches references by exact
+        # string, and a later rename in the same migration starts from this one.
+        if fold_identifier(old_db_table) != fold_identifier(new_db_table):
+            self.execute(
+                self.sql_rename_table
+                % {
+                    "old_table": self.quote_name(old_db_table),
+                    "new_table": self.quote_name(new_db_table),
+                }
+            )
         for sql in self.deferred_sql:
             if isinstance(sql, Statement):
                 sql.rename_table_references(old_db_table, new_db_table)
@@ -124,12 +128,14 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
         new_db_params: dict[str, Any],
         strict: bool = False,
     ) -> None:
-        if old_field.column != new_field.column and (
+        case_only_rename = old_field.column != new_field.column and (
             fold_identifier(old_field.column) == fold_identifier(new_field.column)
-        ):
+        )
+        if case_only_rename:
             # CUBRID stores identifiers in lower case and rejects renaming a column to
             # its own name in another case ("has already been used"); it is the same
             # column, so alter everything else and keep the name.
+            renamed_column = new_field.column
             new_field = copy.copy(new_field)
             new_field.column = old_field.column
         # Django creates a foreign key in AlterField only when it dropped one or the
@@ -165,6 +171,14 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
             new_db_params,
             strict,
         )
+        if case_only_rename:
+            # Move deferred references to the new spelling, as a real rename does, so
+            # that a later rename in the same migration finds them.
+            for sql in self.deferred_sql:
+                if isinstance(sql, Statement):
+                    sql.rename_column_references(
+                        model._meta.db_table, old_field.column, renamed_column
+                    )
         if gains_constraint:
             self.execute(self._create_fk_sql(model, new_field, "_fk_%(to_table)s_%(to_column)s"))
         if (
