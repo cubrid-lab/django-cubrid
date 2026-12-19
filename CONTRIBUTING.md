@@ -80,8 +80,14 @@ uv run --locked mypy    # or: make typecheck
   comment: django-stubs declares `no_limit_value` and `adapt_datetimefield_value` as
   returning `str | None`, while Django passes this backend's integer and `datetime`
   values to the driver unchanged.
-- `BaseDatabaseWrapper.connection` is `Any` in the stubs, so values read from the
-  driver connection are annotated where they are returned.
+- `BaseDatabaseWrapper.connection` is `Any` in the stubs, so calls through it are not
+  checked. Call the driver through `DatabaseWrapper.driver` instead (typed as
+  `pycubrid.connection.Connection`; it raises `InterfaceError` when no connection is
+  open), or `DatabaseIntrospection._driver()`, which opens the connection first. A
+  misspelled driver method or a wrong argument then fails `make typecheck`.
+- Modules and classes needed only for annotations (such as `pycubrid.connection` and
+  `pycubrid.cursor`) are imported under `if TYPE_CHECKING:`, so importing the backend
+  doesn't load them; `tests/test_connection.py` checks this.
 - Every module uses `from __future__ import annotations`, because annotations such
   as `Field[Any, Any]` are not valid at runtime.
 

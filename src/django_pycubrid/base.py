@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db import NotSupportedError
 from django.db.backends.base.base import BaseDatabaseWrapper
-from pycubrid.connection import Connection as DriverConnection
-from pycubrid.cursor import Cursor as DriverCursor
 
 from . import database
 from .client import DatabaseClient
@@ -20,6 +18,10 @@ from .introspection import DatabaseIntrospection
 from .operations import PARAMETER_TOKEN, DatabaseOperations
 from .schema import DatabaseSchemaEditor
 from .validation import DatabaseValidation
+
+if TYPE_CHECKING:
+    from pycubrid.connection import Connection as DriverConnection
+    from pycubrid.cursor import Cursor as DriverCursor
 
 
 def convert_placeholders(sql: str) -> str:
@@ -141,22 +143,35 @@ class DatabaseWrapper(BaseDatabaseWrapper):
             **settings["OPTIONS"],
         }
 
+    @property
+    def driver(self) -> DriverConnection:
+        """The open pycubrid connection.
+
+        Django's stubs type ``connection`` as ``Any``; calls into the driver go through
+        this property so that mypy checks them against pycubrid's own signatures.
+        """
+        if self.connection is None:
+            raise self.Database.InterfaceError(
+                f"The CUBRID connection for {self.alias!r} is not open."
+            )
+        return cast("DriverConnection", self.connection)
+
     def get_new_connection(self, conn_params: dict[str, Any]) -> DriverConnection:
         return self.Database.connect(**conn_params)
 
     def get_database_version(self) -> tuple[int, ...]:
-        version: str = self.connection.get_server_version()
+        version = self.driver.get_server_version()
         match = re.search(r"\d+(?:\.\d+)+", version)
         if match is None:
             raise NotSupportedError(f"Unrecognized CUBRID server version {version!r}.")
         return tuple(int(part) for part in match[0].split("."))
 
     def create_cursor(self, name: str | None = None) -> Cursor:
-        return Cursor(self.connection.cursor())
+        return Cursor(self.driver.cursor())
 
     def _set_autocommit(self, autocommit: bool) -> None:
         with self.wrap_database_errors:
-            self.connection.autocommit = autocommit
+            self.driver.autocommit = autocommit
 
     def _savepoint_commit(self, sid: str) -> None:
         # CUBRID has no RELEASE SAVEPOINT; a savepoint lives until the transaction ends.
@@ -172,7 +187,6 @@ class DatabaseWrapper(BaseDatabaseWrapper):
 
     def is_usable(self) -> bool:
         try:
-            usable: bool = self.connection.ping(reconnect=False)
-            return usable
+            return self.driver.ping(reconnect=False)
         except self.Database.Error:
             return False

@@ -1,5 +1,9 @@
 """Characterize connection settings, autocommit and usability checks without a database."""
 
+import os
+import subprocess
+import sys
+import textwrap
 from unittest import TestCase
 from unittest.mock import Mock, PropertyMock, patch
 
@@ -123,6 +127,54 @@ class AutocommitTests(TestCase):
         with self.assertRaises(OperationalError) as raised:
             wrapper.set_autocommit(False)
         self.assertIs(raised.exception.__cause__, failure)
+
+
+class DriverAccessorTests(TestCase):
+    def test_returns_the_open_driver_connection(self):
+        wrapper = make_wrapper(NAME="sample")
+        driver = fake_driver_connection()
+        with patch.object(pycubrid, "connect", return_value=driver):
+            wrapper.connect()
+        self.assertIs(wrapper.driver, driver)
+
+    def test_unopened_connection_raises_a_clear_error(self):
+        wrapper = make_wrapper(NAME="sample")
+        with self.assertRaisesRegex(pycubrid.InterfaceError, "is not open"):
+            wrapper.driver
+
+    def test_importing_the_backend_does_not_import_the_driver_connection(self):
+        # pycubrid.connection is needed only for annotations; pycubrid loads it itself
+        # when a connection is opened. Run in a fresh interpreter, since this process
+        # has imported it already.
+        script = textwrap.dedent(
+            """
+            import sys
+
+            import django
+            from django.conf import settings
+
+            settings.configure(
+                DATABASES={"default": {"ENGINE": "django_pycubrid", "NAME": "sample"}}
+            )
+            django.setup()
+            import django_pycubrid.base
+            from django.db import connection
+
+            connection.ops, connection.introspection, connection.creation
+            print(sorted(m for m in ("pycubrid.connection", "pycubrid.cursor") if m in sys.modules))
+            """
+        )
+        env = {key: value for key, value in os.environ.items() if key != "DJANGO_SETTINGS_MODULE"}
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+            timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "[]")
 
 
 class UsabilityTests(TestCase):

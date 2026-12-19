@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import string
 from collections.abc import Sequence
-from typing import Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from django.db.backends.base.introspection import BaseDatabaseIntrospection, TableInfo
 from django.db.backends.utils import CursorWrapper
 from django.db.models import Index
 from pycubrid.constants import CCISchemaType
+
+if TYPE_CHECKING:
+    from pycubrid.connection import Connection as DriverConnection
+
+    from .base import DatabaseWrapper
 
 
 class FieldInfo(NamedTuple):
@@ -235,10 +240,14 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
             }
         )
 
+    def _driver(self) -> DriverConnection:
+        """The typed pycubrid connection, opened if needed, for catalog calls."""
+        self.connection.ensure_connection()
+        return cast("DatabaseWrapper", self.connection).driver
+
     def _referenced_tables(self, table_name: str) -> list[str]:
         """Referenced tables of table_name's foreign keys, owner-qualified when known."""
-        self.connection.ensure_connection()
-        driver = self.connection.connection
+        driver = self._driver()
         packet = driver.get_schema_info(CCISchemaType.IMPORTED_KEYS, table_name)
         rows = driver.fetch_schema_info(packet)
         return [row[0] for row in rows if _unqualified(row[2]) == table_name]
@@ -282,8 +291,7 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
 
     def _foreign_keys(self, table_name: str) -> list[tuple[str, str, str, str]]:
         """(constraint name, column, referenced table, referenced column) for each key."""
-        self.connection.ensure_connection()
-        driver = self.connection.connection
+        driver = self._driver()
         table_name = self.identifier_converter(table_name)
         packet = driver.get_schema_info(CCISchemaType.IMPORTED_KEYS, table_name)
         rows = driver.fetch_schema_info(packet)
