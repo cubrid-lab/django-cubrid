@@ -831,6 +831,46 @@ def check_owner_isolation(Writer):
             cursor.execute(f"DROP USER {owner}")
 
 
+def check_flush_cross_owner_key():
+    """A key into another owner's same-named table adds no edge to the flush order."""
+    from django.core.management.color import no_style
+    from pycubrid.constants import CCISchemaType
+
+    owner = f"django_other_{uuid4().hex[:8]}"
+    a, b = "smoke_owner_a", "smoke_owner_b"
+    with connection.cursor() as cursor:
+        cursor.execute(f"CREATE USER {owner}")
+        try:
+            cursor.execute(f"CREATE TABLE {owner}.{b} (id INT PRIMARY KEY)")
+            cursor.execute(
+                f"CREATE TABLE {a} (id INT PRIMARY KEY, b_id INT NOT NULL "
+                f"REFERENCES {owner}.{b} (id))"
+            )
+            cursor.execute(
+                f"CREATE TABLE {b} (id INT PRIMARY KEY, a_id INT NOT NULL REFERENCES {a} (id))"
+            )
+            # The driver reports the referenced table with its owner.
+            driver = connection.introspection._driver()
+            rows = driver.fetch_schema_info(driver.get_schema_info(CCISchemaType.IMPORTED_KEYS, a))
+            assert [row[0].lower() for row in rows] == [f"{owner}.{b}"], rows
+
+            cursor.execute(f"INSERT INTO {owner}.{b} VALUES (1)")
+            cursor.execute(f"INSERT INTO {a} VALUES (1, 1)")
+            cursor.execute(f"INSERT INTO {b} VALUES (1, 1)")
+            statements = connection.ops.sql_flush(no_style(), [a], allow_cascade=True)
+            assert statements == [f'DELETE FROM "{b}"', f'DELETE FROM "{a}"'], statements
+            connection.ops.execute_sql_flush(statements)
+            for table in (a, b):
+                cursor.execute(f"SELECT COUNT(*) FROM {table}")
+                assert cursor.fetchone() == (0,), (table, statements)
+            cursor.execute(f"SELECT COUNT(*) FROM {owner}.{b}")
+            assert cursor.fetchone() == (1,), statements
+        finally:
+            cursor.execute(f"DROP TABLE IF EXISTS {b}, {a}")
+            cursor.execute(f"DROP TABLE IF EXISTS {owner}.{b}")
+            cursor.execute(f"DROP USER {owner}")
+
+
 def check_mixed_case_identifiers():
     """Mixed-case db_table and db_column: migrate, introspect, query, flush, reverse."""
     from django.db.models import Count
@@ -1050,6 +1090,7 @@ def main():
         check_composite_foreign_key()
         check_relations()
         check_owner_isolation(Writer)
+        check_flush_cross_owner_key()
         check_iexact_expressions(Writer)
         check_mixed_case_identifiers()
         check_non_pk_foreign_key()
