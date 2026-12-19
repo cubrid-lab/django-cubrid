@@ -25,6 +25,27 @@ class Shelf(models.Model):
         app_label = "schema_sql"
 
 
+class Country(models.Model):
+    code = models.CharField(max_length=2, unique=True)
+
+    class Meta:
+        app_label = "schema_sql"
+
+
+class City(models.Model):
+    country = models.ForeignKey(Country, models.CASCADE, to_field="code")
+    capital_of = models.ForeignKey(Country, models.CASCADE, related_name="+", null=True)
+    relaxed = models.ForeignKey(
+        Country, models.CASCADE, to_field="code", db_constraint=False, related_name="+"
+    )
+    twin = models.OneToOneField(
+        Country, models.CASCADE, to_field="code", related_name="+", null=True
+    )
+
+    class Meta:
+        app_label = "schema_sql"
+
+
 def collected(action):
     connection = connections["default"]
     with connection.schema_editor(collect_sql=True, atomic=False) as editor:
@@ -85,6 +106,48 @@ class SchemaSqlTests(TestCase):
         self.assertEqual(editor.prepare_default(b"\x00\xff"), "X'00ff'")
         self.assertEqual(editor.prepare_default(True), "1")
         self.assertEqual(editor.prepare_default(None), "NULL")
+
+
+class NonPrimaryKeyForeignKeyTests(TestCase):
+    """CUBRID accepts foreign keys only to the primary key (checked on 11.4.7)."""
+
+    def test_create_table_skips_constraint_and_indexes_the_column(self):
+        sql = collected(lambda editor: editor.create_model(City))
+        self.assertEqual(len(sql), 4, sql)
+        self.assertTrue(sql[0].startswith('CREATE TABLE "schema_sql_city"'), sql)
+        # A one-to-one key is UNIQUE, which needs no extra index.
+        self.assertIn('"twin_id" VARCHAR(2) NULL UNIQUE', sql[0])
+        # The key to the primary key still gets its constraint (and CUBRID's own index).
+        self.assertRegex(
+            sql[1],
+            r'^ALTER TABLE "schema_sql_city" ADD CONSTRAINT "\w+" FOREIGN KEY '
+            r'\("capital_of_id"\) REFERENCES "schema_sql_country" \("id"\);$',
+        )
+        # The key to a unique column gets an index instead, like db_constraint=False.
+        self.assertRegex(sql[2], r'^CREATE INDEX "\w+" ON "schema_sql_city" \("country_id"\);$')
+        self.assertRegex(sql[3], r'^CREATE INDEX "\w+" ON "schema_sql_city" \("relaxed_id"\);$')
+
+    def test_add_field_skips_constraint(self):
+        partner = field(
+            City, "partner", models.ForeignKey(Country, models.CASCADE, to_field="code")
+        )
+        sql = collected(lambda editor: editor.add_field(City, partner))
+        self.assertEqual(len(sql), 2, sql)
+        self.assertTrue(sql[0].startswith('ALTER TABLE "schema_sql_city" ADD COLUMN'), sql)
+        self.assertRegex(sql[1], r'^CREATE INDEX "\w+" ON "schema_sql_city" \("partner_id"\);$')
+
+    def test_system_check_warns(self):
+        def ids(name):
+            # The schema_sql app isn't installed, so Django also reports fields.E300.
+            messages = City._meta.get_field(name).check(databases=["default"])
+            return [message for message in messages if message.id.startswith("cubrid.")]
+
+        (warning,) = ids("country")
+        self.assertEqual(warning.id, "cubrid.W001")
+        self.assertIn("'schema_sql.Country.code'", warning.msg)
+        self.assertEqual(ids("capital_of"), [])
+        self.assertEqual(ids("relaxed"), [])
+        self.assertEqual([warning.id for warning in ids("twin")], ["cubrid.W001"])
 
 
 class IntrospectionTypeTests(TestCase):

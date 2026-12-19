@@ -1,10 +1,44 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from django.db import NotSupportedError
 from django.db.backends.base.schema import BaseDatabaseSchemaEditor
-from django.db.models import Field, Model
+from django.db.backends.ddl_references import Statement
+from django.db.models import Field, ForeignKey, Model
+
+
+def references_non_primary_key(field: Field[Any, Any]) -> bool:
+    """Whether field is a foreign key with a database constraint that CUBRID rejects.
+
+    CUBRID 11.4 accepts a FOREIGN KEY only when it references the parent table's
+    primary key ("The foreign key ... does not include the primary key member"), in
+    every form: inline in CREATE TABLE, as a table constraint, and in ALTER TABLE ...
+    ADD CONSTRAINT, whether the target column is UNIQUE or has a unique index. So a
+    ForeignKey(to_field=...) that points at another column gets its column and index
+    but no database constraint, as with db_constraint=False.
+    """
+    # django-stubs 5.2.9 doesn't declare ForeignKey.db_constraint.
+    if not isinstance(field, ForeignKey) or not getattr(field, "db_constraint", True):
+        return False
+    related_model: Any = field.remote_field.model
+    if isinstance(related_model, str):
+        # Not resolved yet; Django resolves relations before it runs checks or DDL.
+        return False
+    return not bool(field.target_field.primary_key)
+
+
+class SkippedForeignKey(Statement):
+    """Stands in for a foreign key constraint that CUBRID can't create.
+
+    The schema editor queues and executes statements from several places (CREATE
+    TABLE, ADD COLUMN, AlterField, rebuilding keys that point at an altered column);
+    execute() skips this one.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("")
 
 
 class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
@@ -31,6 +65,17 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
         if column[0] is None and field.concrete:
             raise NotSupportedError(f"CUBRID has no mapping for {field.get_internal_type()}.")
         return column
+
+    def execute(self, sql: Statement | str, params: Sequence[Any] | None = ()) -> None:
+        if isinstance(sql, SkippedForeignKey):
+            return
+        super().execute(sql, params)
+
+    def _create_fk_sql(self, model: type[Model], field: Any, suffix: str) -> Statement:
+        if references_non_primary_key(field):
+            return SkippedForeignKey()
+        statement: Statement = super()._create_fk_sql(model, field, suffix)  # type: ignore[misc]
+        return statement
 
     def quote_value(self, value: Any) -> str:
         if value is None:
@@ -68,6 +113,10 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
             return False
         # CUBRID creates an index for every foreign key constraint, so a separate index
         # is only needed when the constraint itself isn't created.
-        if field.get_internal_type() == "ForeignKey" and field.db_constraint:  # type: ignore[attr-defined]
+        if (
+            field.get_internal_type() == "ForeignKey"
+            and field.db_constraint  # type: ignore[attr-defined]
+            and not references_non_primary_key(field)
+        ):
             return False
         return True

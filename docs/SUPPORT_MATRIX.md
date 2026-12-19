@@ -86,7 +86,7 @@ Status values:
 | Management | `dbshell` with a non-default server port | Not supported: csql connects through the CUBRID master process (`cubrid_port_id`), not the broker `PORT` | — |
 | Upstream | Django 5.2.20 test modules `basic`, `lookup`, `transactions`, `null_queries`, `dates`, `datetimes`, `ordering`, `get_or_create`, `aggregation`, `introspection` | 531 tests: pass, except 16 listed expected failures (`DatabaseFeatures.django_test_expected_failures`, with reasons); 21 tests skip themselves on feature flags | CI job "Django test suite subset", `tests/upstream/` |
 | Upstream | Modules `backends`, `update` and others | Not run: they stop during table setup (mixed-case table names, a foreign key to a non-primary-key `to_field`) | — |
-| Relations | `ForeignKey(to_field=...)` pointing at a unique column that isn't the primary key | Not supported by CUBRID: a foreign key must reference the primary key | Django's `update` test models |
+| Relations | `ForeignKey(to_field=...)` / `OneToOneField(to_field=...)` pointing at a unique column that isn't the primary key | Limitation, verified: CUBRID 11.4 accepts a foreign key only to the parent's primary key (inline, table constraint or `ALTER TABLE ... ADD CONSTRAINT`, also when the column is `UNIQUE` or has a unique index), so the column gets an index but no database constraint, as with `db_constraint=False`. Queries, joins and `on_delete` work; the database doesn't reject rows that point at a missing parent. The system check `cubrid.W001` warns about each such field; set `db_constraint=False` to acknowledge it | `check_non_pk_foreign_key` (`tests/smoke_tofield`), `NonPrimaryKeyForeignKeyTests` |
 
 ## Keeping this page accurate
 
