@@ -454,6 +454,136 @@ def check_flush(Writer, Book, Category):
             cursor.execute('DROP TABLE IF EXISTS "ZzChild", "AaParent"')
 
 
+def check_relations():
+    """ManyToManyField (automatic and explicit through tables) and OneToOneField."""
+    from django.db import IntegrityError
+    from django.test.utils import CaptureQueriesContext
+    from smoke_relations.models import (
+        Article,
+        Club,
+        Membership,
+        Person,
+        Place,
+        Profile,
+        Restaurant,
+        Tag,
+    )
+
+    # Migrations that remove and add a many-to-many field (its through table).
+    readers_table = Article.readers.through._meta.db_table
+    assert readers_table in connection.introspection.table_names()
+    call_command("migrate", "smoke_relations", "0001", interactive=False)
+    assert readers_table not in connection.introspection.table_names()
+    call_command("migrate", "smoke_relations", interactive=False)
+    assert readers_table in connection.introspection.table_names()
+
+    python, django_tag, cubrid = (
+        Tag.objects.create(name=n) for n in ("python", "django", "cubrid")
+    )
+    first = Article.objects.create(title="first")
+    second = Article.objects.create(title="second")
+    first.tags.add(python, django_tag)
+    # Adding rows that already exist, also twice in one call, adds nothing
+    # (DatabaseFeatures.supports_ignore_conflicts is False, so Django skips them).
+    first.tags.add(python, python)
+    first.tags.add(python.pk)
+    assert sorted(first.tags.values_list("name", flat=True)) == ["django", "python"]
+    assert first.tags.through.objects.filter(article=first).count() == 2
+    first.tags.remove(django_tag)
+    assert list(first.tags.all()) == [python]
+    first.tags.set([cubrid, python])
+    assert sorted(t.name for t in first.tags.all()) == ["cubrid", "python"]
+    second.tags.set([python])
+    # Reverse access and filters across the relation.
+    assert sorted(a.title for a in python.articles.all()) == ["first", "second"]
+    assert list(Article.objects.filter(tags__name="cubrid")) == [first]
+    assert Article.objects.filter(tags__name__in=["python", "cubrid"]).distinct().count() == 2
+    assert Tag.objects.filter(articles__title="second").get() == python
+    python.articles.remove(second)
+    assert not second.tags.exists()
+    first.tags.clear()
+    assert not first.tags.exists()
+    assert first.tags.through.objects.count() == 0
+
+    # prefetch_related reads each relation in one query.
+    first.tags.set([python, cubrid])
+    second.tags.set([django_tag])
+    with CaptureQueriesContext(connection) as queries:
+        tags = {
+            a.title: sorted(t.name for t in a.tags.all())
+            for a in Article.objects.prefetch_related("tags")
+        }
+    assert tags == {"first": ["cubrid", "python"], "second": ["django"]}, tags
+    assert len(queries) == 2, queries.captured_queries
+
+    # Deleting either side removes its through rows.
+    second.delete()
+    assert first.tags.through.objects.count() == 2
+    python.delete()
+    assert list(first.tags.all()) == [cubrid]
+
+    # The many-to-many field added by migration 0002.
+    ann, bob = Person.objects.create(name="ann"), Person.objects.create(name="bob")
+    first.readers.add(ann, bob)
+    assert list(ann.read_articles.all()) == [first]
+
+    # An explicit through model.
+    club = Club.objects.create(name="chess")
+    Membership.objects.create(person=ann, club=club, role="chair")
+    club.members.add(bob, through_defaults={"role": "guest"})
+    club.members.add(bob, through_defaults={"role": "ignored"})
+    assert Membership.objects.get(person=bob).role == "guest"
+    assert sorted(club.members.values_list("name", flat=True)) == ["ann", "bob"]
+    assert list(ann.clubs.all()) == [club]
+    assert list(Person.objects.filter(membership__role="chair")) == [ann]
+    try:
+        with transaction.atomic():
+            Membership.objects.create(person=ann, club=club, role="again")
+    except IntegrityError:
+        pass
+    else:
+        raise AssertionError("A duplicate membership was stored.")
+    club.members.remove(ann)
+    assert list(club.members.all()) == [bob]
+    club.members.set([ann], through_defaults={"role": "back"})
+    assert list(Membership.objects.values_list("person__name", "role")) == [("ann", "back")]
+    club.members.clear()
+    assert not Membership.objects.exists()
+
+    # OneToOneField: forward and reverse access, the unique constraint.
+    profile = Profile.objects.create(person=ann, bio="hello")
+    assert Person.objects.get(pk=ann.pk).profile == profile
+    assert Profile.objects.select_related("person").get(pk=profile.pk).person.name == "ann"
+    assert Person.objects.filter(profile__bio="hello").get() == ann
+    try:
+        Person.objects.get(pk=bob.pk).profile
+    except Person.profile.RelatedObjectDoesNotExist:
+        pass
+    else:
+        raise AssertionError("bob has no profile")
+    try:
+        with transaction.atomic():
+            Profile.objects.create(person=ann, bio="second")
+    except IntegrityError:
+        pass
+    else:
+        raise AssertionError("A second profile for the same person was stored.")
+    ann.delete()
+    assert not Profile.objects.exists()
+
+    # Multi-table inheritance: the child's primary key is a OneToOneField.
+    restaurant = Restaurant.objects.create(name="slice", serves_pizza=True)
+    assert restaurant.pk == restaurant.place_ptr_id
+    place = Place.objects.get(name="slice")
+    assert place.restaurant.serves_pizza
+    assert list(Restaurant.objects.filter(name="slice")) == [restaurant]
+    restaurant.delete()
+    assert not Place.objects.exists()
+
+    for model in (Article, Tag, Person, Club):
+        model.objects.all().delete()
+
+
 def check_owner_isolation(Writer):
     """Introspection as DBA ignores another user's table with the same name."""
     owner = f"django_other_{uuid4().hex[:8]}"
@@ -626,7 +756,7 @@ def main():
         "PASSWORD": os.environ["CUBRID_PASSWORD"],
     }
     settings.configure(
-        INSTALLED_APPS=["smoke_app", "smoke_case", "smoke_tofield"],
+        INSTALLED_APPS=["smoke_app", "smoke_relations", "smoke_case", "smoke_tofield"],
         DEFAULT_AUTO_FIELD="django.db.models.BigAutoField",
         USE_TZ=True,
         TIME_ZONE="UTC",
@@ -650,6 +780,7 @@ def main():
         call_command("migrate", "smoke_app", "0004", interactive=False)
         seed_before_schema_changes()
         call_command("migrate", "smoke_app", interactive=False)
+        call_command("migrate", "smoke_relations", interactive=False)
 
         item = Item.objects.create(name="O'Reilly", count=1)
         assert item.pk is not None
@@ -679,6 +810,7 @@ def main():
         check_field_types(Typed)
         check_schema(Writer, Book)
         check_flush(Writer, Book, Category)
+        check_relations()
         check_owner_isolation(Writer)
         check_mixed_case_identifiers()
         check_non_pk_foreign_key()
@@ -732,6 +864,7 @@ def main():
             with connection.cursor() as cursor:
                 cursor.execute("DROP TABLE django_pycubrid_existing")
 
+        call_command("migrate", "smoke_relations", "zero", interactive=False)
         call_command("migrate", "smoke_app", "zero", interactive=False)
         tables = connection.introspection.table_names()
         assert Item._meta.db_table not in tables
@@ -739,6 +872,7 @@ def main():
         assert Typed._meta.db_table not in tables
         assert not {Writer._meta.db_table, Book._meta.db_table, "smoke_app_author"} & set(tables)
         assert Category._meta.db_table not in tables
+        assert not [t for t in tables if t.startswith("smoke_relations_")], tables
         print("PASS: CUBRID", ".".join(map(str, connection.get_database_version())))
     finally:
         connection.close()

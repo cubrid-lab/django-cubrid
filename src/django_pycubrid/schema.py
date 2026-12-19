@@ -80,7 +80,9 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
         self, model: type[Model], field: Field[Any, Any], include_default: bool = False
     ) -> tuple[None, None] | tuple[str, list[Any]]:
         column = super().column_sql(model, field, include_default)
-        if column[0] is None and field.concrete:
+        # A many-to-many field has no column; Django skips it (an explicit through
+        # model's table is created by its own migration operation).
+        if column[0] is None and field.concrete and not field.many_to_many:
             raise NotSupportedError(f"CUBRID has no mapping for {field.get_internal_type()}.")
         return column
 
