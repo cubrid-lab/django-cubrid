@@ -195,8 +195,9 @@ Dependabot (`.github/dependabot.yml`) opens weekly pull requests for GitHub
 Actions and for the uv lock file. Minor and patch updates of development tools
 come grouped in one pull request. Django and pycubrid always get their own pull
 requests, because their versions define what this backend supports, and Django
-feature releases are left out; update
-docs/SUPPORT_MATRIX.md and CI together with them. Dependabot pull requests get the
+feature releases are left out; update docs/SUPPORT_MATRIX.md and CI together with
+them. django-stubs releases for a newer Django series are left out too, because
+they type a Django release this backend doesn't support yet. Dependabot pull requests get the
 same review and CI as any other.
 
 ## Support claims
