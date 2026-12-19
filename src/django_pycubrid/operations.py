@@ -17,6 +17,7 @@ from django.db.models.expressions import Exists, Expression, ExpressionWrapper, 
 from django.db.models.lookups import Lookup
 from django.db.models.sql.where import WhereNode
 from django.utils import timezone
+from django.utils.encoding import force_str
 
 if TYPE_CHECKING:
     from .introspection import DatabaseIntrospection
@@ -82,6 +83,12 @@ class DatabaseOperations(BaseDatabaseOperations):
         if lookup_type in ("iexact", "icontains", "istartswith", "iendswith"):
             return "UPPER(%s)"
         return "%s"
+
+    def prep_for_iexact_query(self, x: str) -> str:
+        # iexact compiles to "UPPER(column) = UPPER(%s)" (DatabaseWrapper.operators),
+        # so the value is compared as it is, without LIKE escaping. The base class
+        # aliases this to prep_for_like_query; like it, bind the value as a string.
+        return force_str(x)
 
     def quote_name(self, name: str) -> str:
         if name.startswith('"') and name.endswith('"'):

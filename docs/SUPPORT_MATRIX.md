@@ -65,6 +65,7 @@ Status values:
 | Queries | `create`, `get`, `filter(pk=…)`, `update`, `delete`, `exists` | Verified | `tests/live_smoke.py` |
 | Queries | `gt`, `gte`, `lt`, `lte`, `in` lookups | Verified | `tests/live_smoke.py` (`check_lookups`), `tests/test_lookups.py` |
 | Queries | `iexact`, `contains`, `icontains`, `startswith`, `istartswith`, `endswith`, `iendswith`, with values or expressions on the right; `%`, `_` and `\` in values match literally | Verified | `tests/live_smoke.py` (`check_lookups`), `tests/test_lookups.py` |
+| Queries | `iexact` compiles to `UPPER(a) = UPPER(b)`, so `%`, `_` and `\` in another column (`name__iexact=F("other")`) match literally too; trailing spaces count, as for `exact` on `VARCHAR` | Verified | `check_lookups`, `check_iexact_expressions`, `tests/test_lookups.py` |
 | Queries | Case-insensitive lookups fold ASCII letters only (CUBRID's `UPPER()` with the default collation leaves `ü`, `ï` and other letters unchanged) | Limitation, verified | `check_lookups` |
 | Queries | `regex` (case-sensitive, `REGEXP BINARY`) and `iregex` (`REGEXP`), using CUBRID's regular expression syntax rather than Python's | Verified for simple patterns | `check_lookups` |
 | Queries | Date/time extraction (`year`, `quarter`, `month`, `week`, `week_day`, `iso_week_day`, `iso_year`, `day`, `hour`, `minute`, `second`), `__date`, `__time`, `dates()`, `datetimes()` and `Trunc*` on `DateTimeField`, `DateField` and `TimeField` | Verified | `tests/live_smoke.py` (`check_dates`), `tests/test_dates.py` |

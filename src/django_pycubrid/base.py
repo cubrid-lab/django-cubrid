@@ -100,11 +100,12 @@ class DatabaseWrapper(BaseDatabaseWrapper):
     }
     # CUBRID's LIKE is case-sensitive, and backslash is an ordinary character in string
     # literals, so '\\' below is a one-character escape. Case-insensitive lookups compare
-    # UPPER() of both sides (see DatabaseOperations.lookup_cast). REGEXP is
-    # case-insensitive unless BINARY is given.
+    # UPPER() of both sides (see DatabaseOperations.lookup_cast). iexact is an equality
+    # test, as on PostgreSQL and Oracle, so wildcards in a value or in another column
+    # never act as patterns. REGEXP is case-insensitive unless BINARY is given.
     operators = {
         "exact": "= %s",
-        "iexact": "LIKE UPPER(%s) ESCAPE '\\'",
+        "iexact": "= UPPER(%s)",
         "contains": "LIKE %s ESCAPE '\\'",
         "icontains": "LIKE UPPER(%s) ESCAPE '\\'",
         "regex": "REGEXP BINARY %s",
