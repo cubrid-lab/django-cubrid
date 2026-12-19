@@ -1,7 +1,10 @@
 """Django backend for CUBRID using pycubrid's DB-API connection."""
 
+from __future__ import annotations
+
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
+from typing import Any
 
 import pycubrid
 from django.core.exceptions import ImproperlyConfigured
@@ -10,6 +13,8 @@ from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.backends.base.client import BaseDatabaseClient
 from django.db.backends.base.creation import BaseDatabaseCreation
 from django.db.backends.base.validation import BaseDatabaseValidation
+from pycubrid.connection import Connection as DriverConnection
+from pycubrid.cursor import Cursor as DriverCursor
 
 from .features import DatabaseFeatures
 from .introspection import DatabaseIntrospection
@@ -20,16 +25,16 @@ from .schema import DatabaseSchemaEditor
 _PARAMETER_TOKEN = re.compile(r"%%|%s")
 
 
-def convert_placeholders(sql):
+def convert_placeholders(sql: str) -> str:
     # Django escapes a literal percent as %% when parameters are supplied.
     return _PARAMETER_TOKEN.sub(lambda match: "%" if match[0] == "%%" else "?", sql)
 
 
 class Cursor:
-    def __init__(self, cursor):
+    def __init__(self, cursor: DriverCursor) -> None:
         self.cursor = cursor
 
-    def execute(self, sql, params=None):
+    def execute(self, sql: str, params: Sequence[Any] | Mapping[str, Any] | None = None) -> Cursor:
         if params is None:
             self.cursor.execute(sql)
         else:
@@ -38,14 +43,14 @@ class Cursor:
             self.cursor.execute(convert_placeholders(sql), params)
         return self
 
-    def executemany(self, sql, param_list):
+    def executemany(self, sql: str, param_list: Sequence[Sequence[Any]]) -> Cursor:
         self.cursor.executemany(convert_placeholders(sql), param_list)
         return self
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[tuple[Any, ...]]:
         return iter(self.cursor)
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str) -> Any:
         return getattr(self.cursor, name)
 
 
@@ -85,7 +90,7 @@ class DatabaseWrapper(BaseDatabaseWrapper):
         "lte": "<= %s",
     }
 
-    def get_connection_params(self):
+    def get_connection_params(self) -> dict[str, Any]:
         settings = self.settings_dict
         if not settings["NAME"]:
             raise ImproperlyConfigured(f"Set DATABASES[{self.alias!r}]['NAME'].")
@@ -98,25 +103,26 @@ class DatabaseWrapper(BaseDatabaseWrapper):
             **settings["OPTIONS"],
         }
 
-    def get_new_connection(self, conn_params):
+    def get_new_connection(self, conn_params: dict[str, Any]) -> DriverConnection:
         return self.Database.connect(**conn_params)
 
-    def get_database_version(self):
-        version = self.connection.get_server_version()
+    def get_database_version(self) -> tuple[int, ...]:
+        version: str = self.connection.get_server_version()
         match = re.search(r"\d+(?:\.\d+)+", version)
         if match is None:
             raise NotSupportedError(f"Unrecognized CUBRID server version {version!r}.")
         return tuple(int(part) for part in match[0].split("."))
 
-    def create_cursor(self, name=None):
+    def create_cursor(self, name: str | None = None) -> Cursor:
         return Cursor(self.connection.cursor())
 
-    def _set_autocommit(self, autocommit):
+    def _set_autocommit(self, autocommit: bool) -> None:
         with self.wrap_database_errors:
             self.connection.autocommit = autocommit
 
-    def is_usable(self):
+    def is_usable(self) -> bool:
         try:
-            return self.connection.ping(reconnect=False)
+            usable: bool = self.connection.ping(reconnect=False)
+            return usable
         except self.Database.Error:
             return False

@@ -59,7 +59,7 @@ After you change dependencies in `pyproject.toml`, run `uv lock` and commit the
 updated `uv.lock` with the change.
 
 The Makefile wraps the same commands: `make install`, `make test` (pytest), `make lint`,
-`make format-check`, `make build`, and `make live-smoke` for the live test below. Run `make help` for the list.
+`make format-check`, `make typecheck`, `make build`, and `make live-smoke` for the live test below. Run `make help` for the list.
 
 Contribution rules, test boundaries and review expectations are in
 [CONTRIBUTING.md](CONTRIBUTING.md); AI coding agents also follow [AGENTS.md](AGENTS.md).
