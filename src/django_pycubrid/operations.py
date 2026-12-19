@@ -80,7 +80,7 @@ class DatabaseOperations(BaseDatabaseOperations):
         # CUBRID checks foreign keys on every statement and can't defer them, so rows
         # are deleted from referencing tables first. Nullable keys that point back
         # into a cycle (or at their own table) are set to NULL before the deletes.
-        # With allow_cascade (flush of some apps, TransactionTestCase.available_apps),
+        # With allow_cascade (TransactionTestCase.available_apps, or call_command("flush", allow_cascade=True)),
         # tables outside the set whose rows reference it are emptied too, as CASCADE
         # does on other backends.
         tables = list(tables)

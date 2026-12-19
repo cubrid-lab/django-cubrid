@@ -201,3 +201,21 @@ class SqlFlushTests(TestCase):
 
     def test_cascade_with_no_tables_does_nothing(self):
         self.assertEqual(self.sql_flush([], allow_cascade=True), ([], False))
+
+
+class ForeignKeyEdgeOwnerTests(TestCase):
+    """A cascade follows only keys into tables that the connected user owns."""
+
+    def test_keys_into_another_owners_table_are_ignored(self):
+        introspection = connections["default"].introspection
+        cursor = mock.MagicMock()
+        cursor.fetchall.return_value = [("note",), ("memo",)]
+        cursor.fetchone.return_value = ("dba",)
+        cursor.__enter__.return_value = cursor
+        targets = {"note": ["other.writer"], "memo": ["dba.writer", "writer"]}
+        with (
+            mock.patch.object(introspection.connection, "cursor", return_value=cursor),
+            mock.patch.object(introspection, "_referenced_tables", side_effect=targets.get),
+        ):
+            edges = introspection._foreign_key_edges()
+        self.assertEqual(edges, [("memo", "writer")])
