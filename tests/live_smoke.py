@@ -475,6 +475,67 @@ def check_owner_isolation(Writer):
             cursor.execute(f"DROP USER {owner}")
 
 
+def check_mixed_case_identifiers():
+    """Mixed-case db_table and db_column: migrate, introspect, query, flush, reverse."""
+    from django.db.models import Count
+    from smoke_case.models import Item, Owner
+
+    call_command("migrate", "smoke_case", interactive=False)
+    introspection = connection.introspection
+    tables = introspection.table_names()
+    for model in (Item, Owner):
+        assert introspection.identifier_converter(model._meta.db_table) in tables, tables
+    assert set(introspection.django_table_names(only_existing=True)) >= {
+        Item._meta.db_table,
+        Owner._meta.db_table,
+    }
+    with connection.cursor() as cursor:
+        columns = [c.name for c in introspection.get_table_description(cursor, "Smoke_Case_Item")]
+        assert columns == ["id", "itemlabel", "ownerref", "size_value"], columns
+        constraints = introspection.get_constraints(cursor, Item._meta.db_table)
+        relations = introspection.get_relations(cursor, Item._meta.db_table)
+        sequences = introspection.get_sequences(cursor, Item._meta.db_table)
+    assert relations == {"ownerref": ("id", "smoke_case_owner")}, relations
+    assert [s["column"] for s in sequences] == ["id"], sequences
+    by_name = {name.lower(): c for name, c in constraints.items()}
+    assert by_name["smoke_case_size_idx"]["columns"] == ["size_value", "itemlabel"], by_name
+    assert by_name["smoke_case_size_idx"]["orders"] == ["ASC", "DESC"], by_name
+    assert by_name["smoke_case_owner_label"]["unique"], by_name
+    assert any(c["foreign_key"] for c in constraints.values()), constraints
+    assert any(c["index"] and c["columns"] == ["itemlabel"] for c in constraints.values())
+
+    alice = Owner.objects.create(name="Alice")
+    Item.objects.create(label="first", owner=alice, size=2)
+    Item.objects.create(label="second", owner=alice, size=3)
+    assert Owner.objects.annotate(n=Count("item")).get().n == 2
+    assert list(
+        Item.objects.filter(owner__name="Alice").order_by("-size").values_list("label", flat=True)
+    ) == ["second", "first"]
+    raw = Item.objects.raw('SELECT "id", "ItemLabel", "Size_Value" FROM "Smoke_Case_Item"')
+    assert sorted((item.label, item.size) for item in raw) == [("first", 2), ("second", 3)]
+    # A column rename that only changes case is a no-op in CUBRID.
+    old_field = Item._meta.get_field("size")
+    new_field = models_copy(old_field, db_column="SIZE_VALUE")
+    with connection.schema_editor() as editor:
+        editor.alter_field(Item, old_field, new_field)
+    assert Item.objects.filter(size=3).count() == 1
+
+    call_command("flush", interactive=False)
+    assert not Item.objects.exists() and not Owner.objects.exists()
+    call_command("migrate", "smoke_case", "zero", interactive=False)
+    tables = connection.introspection.table_names()
+    assert not {"smoke_case_item", "smoke_case_owner"} & set(tables), tables
+
+
+def models_copy(field, **changes):
+    """A copy of a model field with some constructor arguments changed."""
+    name, path, args, kwargs = field.deconstruct()
+    new_field = field.__class__(*args, **{**kwargs, **changes})
+    new_field.set_attributes_from_name(name)
+    new_field.model = field.model
+    return new_field
+
+
 def main():
     reader = f"django_reader_{uuid4().hex[:8]}"
     database = {
@@ -486,7 +547,7 @@ def main():
         "PASSWORD": os.environ["CUBRID_PASSWORD"],
     }
     settings.configure(
-        INSTALLED_APPS=["smoke_app"],
+        INSTALLED_APPS=["smoke_app", "smoke_case"],
         DEFAULT_AUTO_FIELD="django.db.models.BigAutoField",
         USE_TZ=True,
         TIME_ZONE="UTC",
@@ -540,6 +601,7 @@ def main():
         check_schema(Writer, Book)
         check_flush(Writer, Book, Category)
         check_owner_isolation(Writer)
+        check_mixed_case_identifiers()
 
         with connection.cursor() as cursor:
             cursor.execute(

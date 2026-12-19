@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from django.db import NotSupportedError
@@ -31,6 +32,36 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
         if column[0] is None and field.concrete:
             raise NotSupportedError(f"CUBRID has no mapping for {field.get_internal_type()}.")
         return column
+
+    def _alter_field(
+        self,
+        model: type[Model],
+        old_field: Field[Any, Any],
+        new_field: Field[Any, Any],
+        old_type: str,
+        new_type: str,
+        old_db_params: dict[str, Any],
+        new_db_params: dict[str, Any],
+        strict: bool = False,
+    ) -> None:
+        if old_field.column != new_field.column and (
+            old_field.column.lower() == new_field.column.lower()
+        ):
+            # CUBRID stores identifiers in lower case and rejects renaming a column to
+            # its own name in another case ("has already been used"); it is the same
+            # column, so alter everything else and keep the name.
+            new_field = copy.copy(new_field)
+            new_field.column = old_field.column
+        super()._alter_field(  # type: ignore[misc]
+            model,
+            old_field,
+            new_field,
+            old_type,
+            new_type,
+            old_db_params,
+            new_db_params,
+            strict,
+        )
 
     def quote_value(self, value: Any) -> str:
         if value is None:
