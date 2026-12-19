@@ -9,12 +9,12 @@ from django.db import NotSupportedError
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.backends.base.client import BaseDatabaseClient
 from django.db.backends.base.creation import BaseDatabaseCreation
-from django.db.backends.base.features import BaseDatabaseFeatures
-from django.db.backends.base.introspection import BaseDatabaseIntrospection, TableInfo
-from django.db.backends.base.operations import BaseDatabaseOperations
-from django.db.backends.base.schema import BaseDatabaseSchemaEditor
 from django.db.backends.base.validation import BaseDatabaseValidation
-from django.utils import timezone
+
+from .features import DatabaseFeatures
+from .introspection import DatabaseIntrospection
+from .operations import DatabaseOperations
+from .schema import DatabaseSchemaEditor
 
 
 _PARAMETER_TOKEN = re.compile(r"%%|%s")
@@ -47,78 +47,6 @@ class Cursor:
 
     def __getattr__(self, name):
         return getattr(self.cursor, name)
-
-
-class DatabaseFeatures(BaseDatabaseFeatures):
-    minimum_database_version = (11, 4)
-    can_rollback_ddl = False
-    supports_transactions = True
-    supports_sequence_reset = False
-    can_introspect_default = False
-    can_introspect_foreign_keys = False
-    uses_savepoints = False
-    supports_default_keyword_in_insert = False
-    supports_timezones = False
-    supports_json_field = False
-    supports_over_clause = False
-    supports_select_intersection = False
-    supports_select_difference = False
-
-
-class DatabaseOperations(BaseDatabaseOperations):
-    def quote_name(self, name):
-        if name.startswith('"') and name.endswith('"'):
-            return name
-        return '"' + name.replace('"', '""') + '"'
-
-    def no_limit_value(self):
-        return 2**63 - 1
-
-    def adapt_datetimefield_value(self, value):
-        if value is not None and timezone.is_aware(value):
-            return timezone.make_naive(value, self.connection.timezone)
-        return value
-
-    def get_db_converters(self, expression):
-        converters = super().get_db_converters(expression)
-        if expression.output_field.get_internal_type() == "DateTimeField":
-            converters.append(self.convert_datetimefield_value)
-        if expression.output_field.get_internal_type() == "BooleanField":
-            converters.append(self.convert_booleanfield_value)
-        return converters
-
-    def convert_datetimefield_value(self, value, expression, connection):
-        if value is not None and connection.timezone and timezone.is_naive(value):
-            return timezone.make_aware(value, connection.timezone)
-        return value
-
-    def convert_booleanfield_value(self, value, expression, connection):
-        return None if value is None else bool(value)
-
-
-class DatabaseIntrospection(BaseDatabaseIntrospection):
-    def get_table_list(self, cursor):
-        cursor.execute("SELECT class_name, class_type FROM db_class WHERE is_system_class = 'NO'")
-        return [
-            TableInfo(name, "v" if kind == "VCLASS" else "t") for name, kind in cursor.fetchall()
-        ]
-
-
-class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
-    sql_delete_table = "DROP TABLE %(table)s"
-
-    def column_sql(self, model, field, include_default=False):
-        definition, params = super().column_sql(model, field, include_default)
-        if definition is None and field.concrete:
-            raise NotSupportedError(f"CUBRID has no mapping for {field.get_internal_type()}.")
-        return definition, params
-
-    def quote_value(self, value):
-        if value is None:
-            return "NULL"
-        if isinstance(value, (int, float)):
-            return str(int(value) if isinstance(value, bool) else value)
-        return "'" + str(value).replace("'", "''") + "'"
 
 
 class DatabaseWrapper(BaseDatabaseWrapper):
