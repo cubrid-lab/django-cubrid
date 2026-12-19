@@ -18,16 +18,13 @@ from .client import DatabaseClient
 from .creation import DatabaseCreation
 from .features import DatabaseFeatures
 from .introspection import DatabaseIntrospection
-from .operations import DatabaseOperations
+from .operations import PARAMETER_TOKEN, DatabaseOperations
 from .schema import DatabaseSchemaEditor
-
-
-_PARAMETER_TOKEN = re.compile(r"%%|%s")
 
 
 def convert_placeholders(sql: str) -> str:
     # Django escapes a literal percent as %% when parameters are supplied.
-    return _PARAMETER_TOKEN.sub(lambda match: "%" if match[0] == "%%" else "?", sql)
+    return PARAMETER_TOKEN.sub(lambda match: "%" if match[0] == "%%" else "?", sql)
 
 
 class Cursor:

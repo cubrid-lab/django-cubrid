@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import math
 import re
+import sys
 import uuid
 from collections.abc import Sequence
 from datetime import date, datetime, time
@@ -41,7 +43,37 @@ _DATETIME_FORMATS = {
     "second": "%Y-%m-%d %H:%i:%s",
 }
 # Django's SQL placeholders, before base.convert_placeholders turns them into "?".
-_PARAMETER_TOKEN = re.compile(r"%%|%s")
+PARAMETER_TOKEN = re.compile(r"%%|%s")
+# A subnormal double is shown as an exact product of two normal doubles, as pycubrid
+# sends it: CUBRID rejects subnormal literals.
+_SUBNORMAL_SHIFT = 600
+_SUBNORMAL_UNSCALE = repr(math.ldexp(1.0, -_SUBNORMAL_SHIFT))
+
+
+def _float_literal(value: float) -> str:
+    # pycubrid 1.18's forms: -0.0e0 keeps the sign of negative zero (a plain -0.0 is
+    # NUMERIC and loses it), and a subnormal becomes (normal * 2**-600).
+    magnitude = math.fabs(value)
+    if magnitude == 0.0:
+        return "-0.0e0" if math.copysign(1.0, value) < 0 else "0.0"
+    if magnitude < sys.float_info.min:
+        return f"({float.__repr__(math.ldexp(value, _SUBNORMAL_SHIFT))} * {_SUBNORMAL_UNSCALE})"
+    return float.__repr__(value)
+
+
+def _decimal_literal(value: Decimal) -> str:
+    # Fixed-point digits, as pycubrid sends them. A value CUBRID can't take as a
+    # NUMERIC literal (over 38 digits, or not finite) keeps its compact str() form,
+    # so a huge exponent is never expanded.
+    if not value.is_finite():
+        return str(value)
+    _, digits, exponent = value.as_tuple()
+    assert isinstance(exponent, int)
+    if exponent >= 0:
+        precision = len(digits) + exponent if value else 1
+    else:
+        precision = max(len(digits), -exponent)
+    return str(value) if precision > 38 else format(value, "f")
 
 
 def sql_literal(value: Any) -> str:
@@ -56,10 +88,12 @@ def sql_literal(value: Any) -> str:
         return "NULL"
     if isinstance(value, bool):
         return "1" if value else "0"
-    if isinstance(value, (int, float)):
-        return repr(value) if isinstance(value, float) else str(int(value))
+    if isinstance(value, float):
+        return _float_literal(value)
+    if isinstance(value, int):
+        return str(int(value))
     if isinstance(value, Decimal):
-        return format(value, "f")
+        return _decimal_literal(value)
     if isinstance(value, (bytes, bytearray, memoryview)):
         return "X'" + bytes(value).hex() + "'"
     if isinstance(value, datetime):
@@ -100,12 +134,21 @@ class DatabaseOperations(BaseDatabaseOperations):
             isinstance(param, (list, tuple)) for param in params
         ):
             literals = iter(params)
-            count = sum(token == "%s" for token in _PARAMETER_TOKEN.findall(sql))
+
+            def render(match: re.Match[str]) -> str:
+                if match[0] == "%%":
+                    return "%"
+                literal = sql_literal(next(literals))
+                # A negative number right after a "-" would form "--", a line
+                # comment; pycubrid inserts a space there at execution, and so
+                # does this. No rendered literal ends with "-".
+                if literal.startswith("-") and sql[match.start() - 1 : match.start()] == "-":
+                    return " " + literal
+                return literal
+
+            count = sum(token == "%s" for token in PARAMETER_TOKEN.findall(sql))
             if count == len(params):
-                return _PARAMETER_TOKEN.sub(
-                    lambda match: "%" if match[0] == "%%" else sql_literal(next(literals)),
-                    sql,
-                )
+                return PARAMETER_TOKEN.sub(render, sql)
         result: str = super().last_executed_query(cursor, sql, params)
         return result
 

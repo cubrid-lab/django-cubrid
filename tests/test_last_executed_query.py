@@ -36,6 +36,16 @@ class SqlLiteralTests(TestCase):
             (1e20, "1e+20"),
             (Decimal("12.3400"), "12.3400"),
             (Decimal("1E+3"), "1000"),
+            # Pycubrid's forms: negative zero keeps its sign, a subnormal is an exact
+            # product of normal doubles (CUBRID rejects subnormal literals).
+            (0.0, "0.0"),
+            (-0.0, "-0.0e0"),
+            (5e-324, "(2.0501330894674953e-143 * 2.409919865102884e-181)"),
+            (-5e-324, "(-2.0501330894674953e-143 * 2.409919865102884e-181)"),
+            # Too many digits for a NUMERIC literal: shown compactly, never expanded.
+            (Decimal("1E+1000000000"), "1E+1000000000"),
+            (Decimal("1E-40"), "1E-40"),
+            (Decimal("NaN"), "NaN"),
             ("plain", "'plain'"),
             ("O'Reilly", "'O''Reilly'"),
             # Backslashes are ordinary characters in CUBRID literals by default.
@@ -72,6 +82,14 @@ class LastExecutedQueryTests(TestCase):
             'SELECT "t"."a" FROM "t" WHERE "t"."b" = \'it\'\'s\' AND "t"."c" IN (1, NULL)',
         )
         self.assertEqual(last_query("SELECT %s > %s", (2, 1)), "SELECT 2 > 1")
+
+    def test_negative_number_after_a_minus_sign(self):
+        # "2--1" would start a line comment; pycubrid inserts a space there too.
+        self.assertEqual(last_query("SELECT 2-%s FROM db_root", [-1]), "SELECT 2- -1 FROM db_root")
+        self.assertEqual(last_query("SELECT 2-%s", [-0.0]), "SELECT 2- -0.0e0")
+        self.assertEqual(last_query("SELECT 2-%s", [1]), "SELECT 2-1")
+        self.assertEqual(last_query("SELECT 2 - %s", [-1]), "SELECT 2 - -1")
+        self.assertEqual(last_query("SELECT %s-%s", [-1, -2]), "SELECT -1- -2")
 
     def test_escaped_percent_signs(self):
         sql = "SELECT * FROM t WHERE a LIKE '100%%' AND b = %s"
