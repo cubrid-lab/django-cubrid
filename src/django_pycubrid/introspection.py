@@ -146,16 +146,20 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
             "ORDER BY i.index_name, k.key_order",
             [table_name],
         )
-        foreign_keys = {
-            name: (target_table, target_column)
-            for name, _, target_table, target_column in self._foreign_keys(table_name)
-        }
+        # A foreign key over several columns has one schema info row per column, in
+        # key order; keep them all.
+        foreign_keys: dict[str, list[tuple[str, str, str]]] = {}
+        for name, column, target_table, target_column in self._foreign_keys(table_name):
+            foreign_keys.setdefault(name, []).append((column, target_table, target_column))
         constraints: dict[str, dict[str, Any]] = {}
+        foreign_indexes: set[str] = set()
         for name, unique, primary, foreign, column, order in cursor.fetchall():
             if name not in constraints:
                 primary_key = primary == "YES"
                 is_unique = unique == "YES"
                 is_foreign = foreign == "YES"
+                if is_foreign:
+                    foreign_indexes.add(name)
                 # Unique, primary key and foreign key constraints are backed by indexes
                 # in CUBRID; Django treats only plain indexes as "index" entries.
                 plain_index = not (primary_key or is_unique or is_foreign)
@@ -164,7 +168,7 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
                     "orders": [],
                     "primary_key": primary_key,
                     "unique": is_unique or primary_key,
-                    "foreign_key": foreign_keys.get(name) if is_foreign else None,
+                    "foreign_key": None,
                     "check": False,
                     "index": plain_index,
                     "type": Index.suffix if plain_index else None,
@@ -173,6 +177,16 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
                 }
             constraints[name]["columns"].append(column)
             constraints[name]["orders"].append(order)
+        for name, key in foreign_keys.items():
+            info = constraints.get(name)
+            if info is None or name not in foreign_indexes:
+                continue
+            # Like Django's PostgreSQL backend: every local column in key order, and the
+            # referenced table with the column the first local column points at.
+            orders = dict(zip(info["columns"], info["orders"], strict=False))
+            info["columns"] = [column for column, _, _ in key]
+            info["orders"] = [orders.get(column, "ASC") for column, _, _ in key]
+            info["foreign_key"] = (key[0][1], key[0][2])
         return constraints
 
     def _flush_foreign_keys(self, tables: Sequence[str]) -> list[tuple[str, str, str, bool]]:
@@ -216,9 +230,10 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         packet = driver.get_schema_info(CCISchemaType.IMPORTED_KEYS, table_name)
         rows = driver.fetch_schema_info(packet)
         # PKTABLE_NAME, PKCOLUMN_NAME, FKTABLE_NAME, FKCOLUMN_NAME, KEY_SEQ, UPDATE_RULE,
-        # DELETE_RULE, FK_NAME, PK_NAME
-        return [
-            (row[7], row[3], _unqualified(row[0]), row[1])
-            for row in rows
-            if _unqualified(row[2]) == table_name
-        ]
+        # DELETE_RULE, FK_NAME, PK_NAME. Ordered by key name, then by KEY_SEQ, so the
+        # columns of a multi-column key come in key order.
+        rows = sorted(
+            (row for row in rows if _unqualified(row[2]) == table_name),
+            key=lambda row: (row[7], int(row[4])),
+        )
+        return [(row[7], row[3], _unqualified(row[0]), row[1]) for row in rows]

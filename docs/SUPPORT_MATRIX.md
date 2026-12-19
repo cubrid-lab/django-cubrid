@@ -75,7 +75,7 @@ Status values:
 | Time zones | Database time zone support | Not supported (`supports_timezones = False`) | — |
 | Accounts | Unmanaged model read through a synonym by a `SELECT`-only account; `UPDATE` denied | Verified | `tests/live_smoke.py` |
 | Introspection | `get_table_list` (`table_names()`) | Verified | `tests/live_smoke.py` |
-| Introspection | `get_table_description`, `get_sequences`, `get_relations`, `get_constraints`, `get_primary_key_column`; collations reported only when they differ from the database default | Verified | `check_schema`, `tests/test_schema.py` |
+| Introspection | `get_table_description`, `get_sequences`, `get_relations`, `get_constraints`, `get_primary_key_column`; collations reported only when they differ from the database default; a foreign key over several columns reports every column in key order (`KEY_SEQ`), with the referenced table and first referenced column as on PostgreSQL | Verified | `check_schema`, `check_composite_foreign_key`, `tests/test_schema.py` |
 | Introspection | `inspectdb` (auto fields, `CharField` lengths, `ForeignKey`, `unique_together`) | Verified on the smoke schema | `check_schema` |
 | Introspection | Only the connected user's own tables are introspected, also for `DBA`, which sees every owner's tables in the catalog | Verified | `check_owner_isolation` |
 | Management | `manage.py test` with a pre-created, empty `TEST.NAME` database; `--keepdb`; teardown drops only Django's tables | Verified with `TransactionTestCase` and `TestCase` | `tests/live_test_runner.py`, `tests/test_creation.py` |
