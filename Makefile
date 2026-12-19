@@ -1,4 +1,4 @@
-.PHONY: help install test test-unittest lint format-check format typecheck build live-smoke live-test-runner
+.PHONY: help install test test-unittest lint format-check format typecheck build live-smoke live-test-runner upstream-tests
 
 # Every target runs through uv and the committed uv.lock; nothing uses the system pip.
 UV ?= uv
@@ -52,3 +52,6 @@ live-test-runner: ## Run tests/live_test_runner.py (needs CUBRID_DATABASE, CUBRI
 		echo "ERROR: set CUBRID_PASSWORD for the dba account (use CUBRID_PASSWORD= for an empty password)" >&2; exit 2; \
 	fi
 	$(UV) run --locked python tests/live_test_runner.py
+
+upstream-tests: ## Run Django's own test modules from tests/upstream/modules.txt against CUBRID (see CONTRIBUTING.md)
+	$(UV) run --locked python tests/upstream/run_upstream.py

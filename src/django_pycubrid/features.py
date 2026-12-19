@@ -30,3 +30,45 @@ class DatabaseFeatures(BaseDatabaseFeatures):
     supports_over_clause = False
     supports_select_intersection = False
     supports_select_difference = False
+
+    # Django's own test suite (tests/runtests.py) reads these two attributes when it
+    # runs against this backend; .github/workflows/ci.yml runs the modules listed in
+    # tests/upstream/modules.txt. A listed test that starts passing fails the run as an
+    # unexpected success, so the lists stay exact. Grouped by cause:
+    django_test_expected_failures = {
+        # CUBRID DATETIME keeps milliseconds, not microseconds.
+        "basic.tests.ModelTest.test_microsecond_precision",
+        "basic.tests.ModelRefreshTests.test_refresh_unsaved",
+        "basic.tests.ModelRefreshTests.test_refresh_with_related",
+        # EXISTS(...) used as a value (selected, or compared with =) is a syntax error.
+        "lookup.tests.LookupTests.test_exact_exists",
+        "lookup.tests.LookupTests.test_nested_outerref_lhs",
+        "lookup.tests.LookupQueryingTests.test_filter_exists_lhs",
+        "aggregation.test_filter_argument.FilteredAggregateTests."
+        "test_filtered_aggregate_ref_multiple_subquery_annotation",
+        # CUBRID's REGEXP has no backreferences.
+        "lookup.tests.LookupTests.test_regex_backreferencing",
+        # ORDER BY a cast constant is rejected ("invalid use of cast").
+        "ordering.tests.OrderingTests.test_order_by_constant_value",
+        # CUBRID's string form of DATETIME isn't ISO 8601, so LIKE '2005%' finds nothing.
+        "lookup.tests.LookupTests.test_lookup_date_as_str",
+        # These read SQL from connection.queries, and last_executed_query() doesn't
+        # interpolate parameters yet.
+        "lookup.tests.LookupTests.test_in_ignore_none",
+        "lookup.tests.LookupTests.test_in_ignore_none_with_unhashable_items",
+        "lookup.tests.LookupTests.test_lookup_direct_value_rhs_unwrapped",
+        "get_or_create.tests.UpdateOrCreateTests."
+        "test_update_only_defaults_and_pre_save_fields_when_local_fields",
+        # A foreign key's index is reported as the foreign key constraint, not as a
+        # separate index entry.
+        "introspection.tests.IntrospectionTests.test_get_constraints_indexes_orders",
+        # DurationField is stored as BIGINT and introspects as BigIntegerField.
+        "introspection.tests.IntrospectionTests.test_get_table_description_types",
+    }
+    django_test_skips = {
+        # Adding existing rows to a many-to-many relation relies on ignore_conflicts,
+        # which this backend doesn't implement for CUBRID yet; the class fixture fails.
+        "M2M add() of existing rows raises IntegrityError": {
+            "aggregation.tests.AggregateTestCase",
+        },
+    }

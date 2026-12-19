@@ -25,6 +25,7 @@ follow [CONTRIBUTING.md](CONTRIBUTING.md); everything there applies to agents to
 | `tests/test_connection.py` | Offline characterization of connection settings, autocommit and `is_usable` |
 | `tests/test_backend.py` | Offline unit tests (no database), `unittest.TestCase` classes run by pytest |
 | `tests/live_smoke.py` | Live test against a disposable CUBRID database |
+| `tests/upstream/` | Settings, module list and runner for Django's own test suite |
 | `tests/live_test_runner.py` | Live check of `manage.py test` with a pre-created `TEST.NAME` database |
 | `src/django_pycubrid/database.py` | The DB-API module Django uses: pycubrid's exceptions and `connect`, plus a `Binary()` that accepts `memoryview` |
 | `src/django_pycubrid/client.py` | `DatabaseClient` for `manage.py dbshell` (csql) |

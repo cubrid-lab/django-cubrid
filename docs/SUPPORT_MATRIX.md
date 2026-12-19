@@ -81,7 +81,9 @@ Status values:
 | Management | Flushing tables that form a cycle of `NOT NULL` foreign keys | Not supported (CUBRID can't defer foreign key checks) | — |
 | Management | `manage.py dbshell` runs `csql -C -u USER NAME@HOST [parameters]`; the password is never passed on the command line, and csql asks for it on a terminal | Verified against csql 11.4.7 | `DbshellTests`; manual run recorded in the pull request |
 | Management | `dbshell` with a non-default server port | Not supported: csql connects through the CUBRID master process (`cubrid_port_id`), not the broker `PORT` | — |
-| Upstream | Django's own test suite | Not run | #24 |
+| Upstream | Django 5.2.20 test modules `basic`, `lookup`, `transactions`, `null_queries`, `dates`, `datetimes`, `ordering`, `get_or_create`, `aggregation`, `introspection` | 531 tests: pass, except 16 listed expected failures and 1 skipped class (`DatabaseFeatures.django_test_expected_failures` and `django_test_skips`, with reasons) | CI job "Django test suite subset", `tests/upstream/` |
+| Upstream | Modules `backends`, `update` and others | Not run: they stop during table setup (mixed-case table names, a foreign key to a non-primary-key `to_field`) | — |
+| Relations | `ForeignKey(to_field=...)` pointing at a unique column that isn't the primary key | Not supported by CUBRID: a foreign key must reference the primary key | Django's `update` test models |
 
 ## Keeping this page accurate
 

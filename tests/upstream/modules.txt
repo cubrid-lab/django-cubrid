@@ -1,0 +1,12 @@
+# Django test modules run against CUBRID in CI (tests/runtests.py labels, one per line).
+# Expected failures and skips are listed in src/django_pycubrid/features.py.
+basic
+lookup
+transactions
+null_queries
+dates
+datetimes
+ordering
+get_or_create
+aggregation
+introspection
