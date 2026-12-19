@@ -7,6 +7,7 @@ also needs an empty main database.
 """
 
 import os
+from uuid import uuid4
 
 import django
 from django.conf import settings
@@ -57,8 +58,46 @@ def main():
             runner.teardown_test_environment()
             raise
 
+    def execute(name, sql):
+        copy = connection.copy()
+        copy.settings_dict["NAME"] = name
+        try:
+            with copy.cursor() as cursor:
+                cursor.execute(sql)
+        finally:
+            copy.close()
+
+    def refused(keepdb, text):
+        try:
+            run(keepdb=keepdb)
+        except ImproperlyConfigured as exc:
+            assert text in str(exc), exc
+        else:
+            raise AssertionError(f"The test database was accepted (keepdb={keepdb}).")
+
     main_before = tables(main_name)
     assert not tables(test_name), "The test database must start empty."
+
+    # Another owner's table makes the database non-empty, although introspection (as
+    # DBA) lists only the connected user's tables; nothing is marked or migrated.
+    owner = f"django_other_{uuid4().hex[:8]}"
+    execute(test_name, f"CREATE USER {owner}")
+    try:
+        execute(test_name, f"CREATE TABLE {owner}.orders (id INT)")
+        refused(False, f"{owner}.orders")
+        refused(True, TEST_MARKER_TABLE)
+        assert not tables(test_name), tables(test_name)
+    finally:
+        execute(test_name, f"DROP TABLE IF EXISTS {owner}.orders")
+        execute(test_name, f"DROP USER {owner}")
+
+    # A view named like the marker isn't the marker.
+    execute(test_name, f"CREATE VIEW {TEST_MARKER_TABLE} AS SELECT 1 AS one FROM db_root")
+    try:
+        refused(True, "has a view named")
+    finally:
+        execute(test_name, f"DROP VIEW {TEST_MARKER_TABLE}")
+    assert not tables(test_name), tables(test_name)
 
     # A normal run marks and migrates into the test database (runner_cases checks the
     # marker during the run) and empties it again afterwards, marker included.
@@ -74,15 +113,6 @@ def main():
     assert tables(test_name) == kept
 
     # --keepdb refuses a non-empty database without the marker before changing it.
-    def execute(name, sql):
-        copy = connection.copy()
-        copy.settings_dict["NAME"] = name
-        try:
-            with copy.cursor() as cursor:
-                cursor.execute(sql)
-        finally:
-            copy.close()
-
     execute(test_name, f"DROP TABLE {TEST_MARKER_TABLE}")
     unmarked = tables(test_name)
     try:

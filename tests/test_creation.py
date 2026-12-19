@@ -45,10 +45,22 @@ def changes(cursor):
 CREATE_MARKER = f'CREATE TABLE "{TEST_MARKER_TABLE}" (created_at DATETIME)'
 
 
-def fake_driver(*table_lists):
-    """A driver connection whose catalog query returns each list of tables in turn."""
+def fake_driver(*table_lists, other_owners=()):
+    """A driver connection whose catalog queries return each list of tables in turn.
+
+    A table is a name (a table) or a (name, class_type) pair. other_owners lists the
+    (owner, name) pairs of other users' classes, which every database-wide query returns.
+    """
+    lists = iter(table_lists)
     cursor = Mock(name="driver cursor")
-    cursor.fetchall.side_effect = [[(name, "CLASS") for name in tables] for tables in table_lists]
+
+    def fetchall():
+        sql = cursor.execute.call_args.args[0]
+        if "owner_name <> CURRENT_USER" in sql:
+            return list(other_owners)
+        return [(t, "CLASS") if isinstance(t, str) else t for t in next(lists)]
+
+    cursor.fetchall.side_effect = fetchall
     connection = Mock(name="driver connection")
     connection.cursor.return_value = cursor
     connection.get_server_version.return_value = "11.4.7.1995"
@@ -131,6 +143,35 @@ class CreateTests(TestCase):
         self.assertIsNone(wrapper.creation._prepared_test_db)
         driver.close.assert_called_once_with()
 
+    def test_another_owners_tables_make_the_database_non_empty(self):
+        wrapper = make_wrapper(TEST={"NAME": "app_test"})
+        for keepdb, message in ((False, "not empty.*app.orders"), (True, "Refusing to reuse")):
+            driver, cursor = fake_driver([], other_owners=[("APP", "orders")])
+            with patch.object(pycubrid, "connect", return_value=driver):
+                with self.assertRaisesRegex(ImproperlyConfigured, message):
+                    wrapper.creation._create_test_db(verbosity=0, autoclobber=False, keepdb=keepdb)
+            self.assertEqual(changes(cursor), [])
+            self.assertIn("is_system_class = 'NO'", executed(cursor)[-1])
+        self.assertIsNone(wrapper.creation._prepared_test_db)
+
+    def test_keepdb_reuses_a_marked_database_with_another_owners_tables(self):
+        wrapper = make_wrapper(TEST={"NAME": "app_test"})
+        driver, cursor = fake_driver([TEST_MARKER_TABLE], other_owners=[("APP", "orders")])
+        with patch.object(pycubrid, "connect", return_value=driver):
+            wrapper.creation._create_test_db(verbosity=0, autoclobber=False, keepdb=True)
+        self.assertEqual(changes(cursor), [])
+        self.assertEqual(wrapper.creation._prepared_test_db, "app_test")
+
+    def test_a_view_named_like_the_marker_is_refused(self):
+        wrapper = make_wrapper(TEST={"NAME": "app_test"})
+        for keepdb in (False, True):
+            driver, cursor = fake_driver(["orders", (TEST_MARKER_TABLE, "VCLASS")])
+            with patch.object(pycubrid, "connect", return_value=driver):
+                with self.assertRaisesRegex(ImproperlyConfigured, "has a view named"):
+                    wrapper.creation._create_test_db(verbosity=0, autoclobber=False, keepdb=keepdb)
+            self.assertEqual(changes(cursor), [])
+        self.assertIsNone(wrapper.creation._prepared_test_db)
+
     def test_missing_test_database_explains_createdb(self):
         wrapper = make_wrapper(TEST={"NAME": "app_test"})
         failure = pycubrid.OperationalError("database not found")
@@ -176,6 +217,21 @@ class DestroyTests(TestCase):
                 "CASCADE CONSTRAINTS"
             ],
         )
+
+    def test_marker_is_kept_while_another_owners_tables_remain(self):
+        wrapper = self.prepared_wrapper()
+        driver, cursor = fake_driver(
+            ["django_migrations", TEST_MARKER_TABLE],
+            [TEST_MARKER_TABLE],
+            other_owners=[("APP", "orders")],
+        )
+        with patch.object(pycubrid, "connect", return_value=driver):
+            with patch.object(wrapper.creation, "log") as log:
+                wrapper.creation._destroy_test_db("app_test", verbosity=1)
+        self.assertEqual(
+            changes(cursor), ['DROP TABLE IF EXISTS "django_migrations" CASCADE CONSTRAINTS']
+        )
+        self.assertIn("app.orders", log.call_args.args[0])
 
     def test_refuses_a_database_that_was_not_prepared(self):
         # destroy_test_db() passes the connection's current NAME, so a call made before

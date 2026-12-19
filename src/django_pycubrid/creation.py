@@ -21,6 +21,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import DatabaseError
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.backends.base.creation import BaseDatabaseCreation
+from django.db.backends.utils import CursorWrapper
 
 
 # Marks a database that the test runner prepared; --keepdb reuses only such a database.
@@ -60,10 +61,21 @@ class DatabaseCreation(BaseDatabaseCreation):
         alias = self.connection.alias
         with self._test_connection(test_name) as test_connection:
             with test_connection.cursor() as cursor:
-                tables = test_connection.introspection.table_names(cursor, include_views=True)
-                marked = TEST_MARKER_TABLE in {name.lower() for name in tables}
+                own = test_connection.introspection.get_table_list(cursor)
+                kinds = {info.name.lower(): info.type for info in own}
+                if kinds.get(TEST_MARKER_TABLE) == "v":
+                    raise ImproperlyConfigured(
+                        f"The test database {test_name!r} for alias {alias!r} has a view "
+                        f"named {TEST_MARKER_TABLE}, not the table that the test runner "
+                        "creates, so it may not be a test database. Check TEST NAME."
+                    )
+                marked = TEST_MARKER_TABLE in kinds
                 # A database with only the marker is one an earlier run left empty.
-                others = sorted(name for name in tables if name.lower() != TEST_MARKER_TABLE)
+                # Another owner's tables count too: a DBA sees them in the catalog, and
+                # they show that the database is in use.
+                others = sorted(
+                    info.name for info in own if info.name.lower() != TEST_MARKER_TABLE
+                ) + _other_owners_classes(cursor)
                 shown = ", ".join(others[:5]) + (", ..." if len(others) > 5 else "")
                 if others and not keepdb:
                     raise ImproperlyConfigured(
@@ -116,18 +128,22 @@ class DatabaseCreation(BaseDatabaseCreation):
             created.add("django_migrations")
             created.update(name.lower() for name in _cache_tables())
             to_drop = sorted(name for name in existing if name.lower() in created)
-            # The marker goes with the last table: a database that tables Django didn't
-            # create keep non-empty stays recognisable to --keepdb.
+            # The marker goes with the last table of any owner: a database that tables
+            # Django didn't create keep non-empty stays recognisable to --keepdb.
             others = {name for name in existing if name.lower() != TEST_MARKER_TABLE}
-            if others <= set(to_drop):
+            other_owners = _other_owners_classes(cursor)
+            if others <= set(to_drop) and not other_owners:
                 to_drop += sorted(name for name in existing if name not in others)
             if to_drop:
                 names = ", ".join(self.connection.ops.quote_name(name) for name in to_drop)
                 cursor.execute(f"DROP TABLE IF EXISTS {names} CASCADE CONSTRAINTS")
-            remaining = sorted(
-                name
-                for name in introspection.table_names(cursor, include_views=True)
-                if name.lower() != TEST_MARKER_TABLE
+            remaining = (
+                sorted(
+                    name
+                    for name in introspection.table_names(cursor, include_views=True)
+                    if name.lower() != TEST_MARKER_TABLE
+                )
+                + other_owners
             )
         self.connection.close()
         self._prepared_test_db = None
@@ -157,6 +173,20 @@ class DatabaseCreation(BaseDatabaseCreation):
             yield test_connection
         finally:
             test_connection.close()
+
+
+def _other_owners_classes(cursor: CursorWrapper) -> list[str]:
+    """Tables and views of owners other than the connected user, as owner.name.
+
+    Introspection lists only the connected user's tables, but the test database must be
+    empty for every owner before the runner marks it, and keeps its marker while any
+    owner's tables remain.
+    """
+    cursor.execute(
+        "SELECT owner_name, class_name FROM db_class "
+        "WHERE is_system_class = 'NO' AND owner_name <> CURRENT_USER"
+    )
+    return sorted(f"{owner.lower()}.{name}" for owner, name in cursor.fetchall())
 
 
 def _cache_tables() -> set[str]:
