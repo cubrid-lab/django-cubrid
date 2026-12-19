@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any
 
 from django.core.exceptions import FieldDoesNotExist
@@ -87,17 +87,21 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
         return column
 
     def alter_db_table(self, model: type[Model], old_db_table: str, new_db_table: str) -> None:
-        # Django's ignores_table_name_case check compares with str.lower(), but CUBRID
-        # folds only ASCII letters: "Èabc" and "èabc" are two tables.
-        if fold_identifier(old_db_table) == fold_identifier(new_db_table):
+        if old_db_table == new_db_table:
             return
-        self.execute(
-            self.sql_rename_table
-            % {
-                "old_table": self.quote_name(old_db_table),
-                "new_table": self.quote_name(new_db_table),
-            }
-        )
+        # Django's ignores_table_name_case check compares with str.lower(), but CUBRID
+        # folds only ASCII letters: "Èabc" and "èabc" are two tables. A rename that only
+        # changes ASCII case is the same table, so it needs no SQL, but the deferred
+        # statements still move to the new spelling: Django matches references by exact
+        # string, and a later rename in the same migration starts from this one.
+        if fold_identifier(old_db_table) != fold_identifier(new_db_table):
+            self.execute(
+                self.sql_rename_table
+                % {
+                    "old_table": self.quote_name(old_db_table),
+                    "new_table": self.quote_name(new_db_table),
+                }
+            )
         for sql in self.deferred_sql:
             if isinstance(sql, Statement):
                 sql.rename_table_references(old_db_table, new_db_table)
@@ -124,12 +128,14 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
         new_db_params: dict[str, Any],
         strict: bool = False,
     ) -> None:
-        if old_field.column != new_field.column and (
+        case_only_rename = old_field.column != new_field.column and (
             fold_identifier(old_field.column) == fold_identifier(new_field.column)
-        ):
+        )
+        if case_only_rename:
             # CUBRID stores identifiers in lower case and rejects renaming a column to
             # its own name in another case ("has already been used"); it is the same
             # column, so alter everything else and keep the name.
+            renamed_column = new_field.column
             new_field = copy.copy(new_field)
             new_field.column = old_field.column
         # Django creates a foreign key in AlterField only when it dropped one or the
@@ -147,7 +153,7 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
         if gains_constraint and self._field_should_be_indexed(model, old_field):
             # The constraint brings its own index, as when the table is created.
             meta_index_names = {index.name for index in model._meta.indexes}
-            for index_name in self._constraint_names(  # type: ignore[attr-defined]
+            for index_name in self._constraint_names(
                 model,
                 [old_field.column],
                 index=True,
@@ -165,6 +171,14 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
             new_db_params,
             strict,
         )
+        if case_only_rename:
+            # Move deferred references to the new spelling, as a real rename does, so
+            # that a later rename in the same migration finds them.
+            for sql in self.deferred_sql:
+                if isinstance(sql, Statement):
+                    sql.rename_column_references(
+                        model._meta.db_table, old_field.column, renamed_column
+                    )
         if gains_constraint:
             self.execute(self._create_fk_sql(model, new_field, "_fk_%(to_table)s_%(to_column)s"))
         if (
@@ -176,6 +190,30 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
             # Django adds an index only when db_index or unique changed; dropping the
             # constraint dropped the index that came with it.
             self.execute(self._create_index_sql(model, fields=[new_field]))  # type: ignore[attr-defined]
+
+    def _constraint_names(
+        self,
+        model: type[Model],
+        column_names: Sequence[str] | None = None,
+        unique: bool | None = None,
+        primary_key: bool | None = None,
+        index: bool | None = None,
+        foreign_key: bool | None = None,
+        check: bool | None = None,
+        type_: str | None = None,
+        exclude: Collection[str] | None = None,
+    ) -> list[str]:
+        # Django excludes names as written (Meta.indexes and Meta.constraints names when
+        # it looks for the index of db_index=True, for example), but CUBRID reports them
+        # with ASCII letters in lower case: "Book_Title_Idx" reads back as
+        # "book_title_idx". Compare them as CUBRID stores them.
+        names: list[str] = super()._constraint_names(  # type: ignore[misc]
+            model, column_names, unique, primary_key, index, foreign_key, check, type_
+        )
+        if not exclude:
+            return names
+        excluded = {fold_identifier(name) for name in exclude}
+        return [name for name in names if fold_identifier(name) not in excluded]
 
     def quote_value(self, value: Any) -> str:
         if value is None:
