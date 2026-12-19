@@ -35,9 +35,9 @@ _TEXT_LENGTH = 1073741823
 
 
 def _owner(name: str) -> str | None:
-    """The lower-case owner of an owner.table name, or None when it isn't qualified."""
+    """The owner of an owner.table name, folded, or None when it isn't qualified."""
     owner, dot, _ = name.rpartition(".")
-    return owner.lower() if dot else None
+    return fold_identifier(owner) if dot else None
 
 
 def _unqualified(name: str) -> str:
@@ -226,8 +226,8 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
                 "AND owner_name = CURRENT_USER"
             )
             referencing = sorted(name.lower() for (name,) in cursor.fetchall())
-            cursor.execute("SELECT LOWER(CURRENT_USER)")
-            (owner,) = cursor.fetchone()
+            cursor.execute("SELECT CURRENT_USER")
+            owner = fold_identifier(cursor.fetchone()[0])
         # A cascade empties every table on these edges, so keep only keys whose
         # referenced table belongs to the connected user too; another owner's
         # same-named table must never pull this user's tables into a flush.
@@ -268,8 +268,8 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
             referencing = sorted(fold_identifier(name) for (name,) in cursor.fetchall())
             owner: str | None = None
             if referencing:
-                cursor.execute("SELECT LOWER(CURRENT_USER)")
-                (owner,) = cursor.fetchone()
+                cursor.execute("SELECT CURRENT_USER")
+                owner = fold_identifier(cursor.fetchone()[0])
             # Only keys into the connected user's own tables order the deletes: a key
             # into another owner's same-named table is no dependency between the
             # flushed tables, and a false edge could close a cycle of NOT NULL keys.

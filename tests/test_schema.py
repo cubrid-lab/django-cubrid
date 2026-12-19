@@ -523,14 +523,14 @@ class FlushForeignKeyOwnerTests(TestCase):
         "b": [["dba.a", "id", "dba.b", "a_id", 1, 1, 1, "fk_b_a", "pk_a_id"]],
     }
 
-    def patched(self, imported_keys=None):
+    def patched(self, imported_keys=None, user="DBA"):
         imported_keys = self.imported_keys if imported_keys is None else imported_keys
         introspection = connections["default"].introspection
         cursor = mock.MagicMock()
         cursor.__enter__.return_value = cursor
         # Referencing tables among the flushed ones, then their nullable columns.
         cursor.fetchall.side_effect = [[(table,) for table in sorted(imported_keys)], []]
-        cursor.fetchone.return_value = ("dba",)
+        cursor.fetchone.return_value = (user,)
         driver = mock.Mock()
         driver.get_schema_info.side_effect = lambda kind, table: table
         driver.fetch_schema_info.side_effect = lambda table: imported_keys[table]
@@ -556,6 +556,18 @@ class FlushForeignKeyOwnerTests(TestCase):
         with cursor_patch, driver_patch:
             keys = introspection._flush_foreign_keys(["a", "b"])
         self.assertEqual(keys, [("a", "b_id", "b", False), ("b", "a_id", "a", False)])
+
+    def test_owners_fold_like_identifiers(self):
+        # CUBRID folds only ASCII letters, so "ÈDBA" and "Èdba" are the same owner.
+        introspection = connections["default"].introspection
+        imported_keys = {
+            "a": [["èdba.b", "id", "Èdba.a", "b_id", 1, 1, 1, "fk_a_b", "pk_b_id"]],
+            "b": [["Èdba.a", "id", "Èdba.b", "a_id", 1, 1, 1, "fk_b_a", "pk_a_id"]],
+        }
+        cursor_patch, driver_patch = self.patched(imported_keys, user="ÈDBA")
+        with cursor_patch, driver_patch:
+            keys = introspection._flush_foreign_keys(["a", "b"])
+        self.assertEqual(keys, [("b", "a_id", "a", False)])
 
     def test_cascading_flush_deletes_the_referencing_table_first(self):
         connection = connections["default"]
