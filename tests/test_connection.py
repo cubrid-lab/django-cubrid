@@ -1,0 +1,149 @@
+"""Characterize connection settings, autocommit and usability checks without a database."""
+
+from unittest import TestCase
+from unittest.mock import Mock, PropertyMock, patch
+
+import django
+from django.conf import settings
+
+if not settings.configured:
+    settings.configure(
+        DATABASES={"default": {"ENGINE": "django_pycubrid", "NAME": "sample"}},
+        USE_TZ=True,
+    )
+    django.setup()
+
+import pycubrid
+from django.core.exceptions import ImproperlyConfigured
+from django.db import OperationalError
+from django.db.utils import ConnectionHandler
+
+from django_pycubrid.base import DatabaseWrapper
+
+ALIAS = "characterized"
+
+
+def make_wrapper(**database):
+    """Build an unconnected wrapper with Django's default settings filled in."""
+    databases = ConnectionHandler().configure_settings(
+        {
+            "default": {"ENGINE": "django_pycubrid", "NAME": "sample"},
+            ALIAS: {"ENGINE": "django_pycubrid", **database},
+        }
+    )
+    return DatabaseWrapper(databases[ALIAS], alias=ALIAS)
+
+
+def fake_driver_connection():
+    connection = Mock(name="pycubrid connection")
+    connection.get_server_version.return_value = "11.4.7.1995"
+    return connection
+
+
+class ConnectionSettingsTests(TestCase):
+    def test_defaults_reach_the_driver(self):
+        wrapper = make_wrapper(NAME="sample")
+        with patch.object(pycubrid, "connect", return_value=fake_driver_connection()) as connect:
+            wrapper.connect()
+        connect.assert_called_once_with(
+            host="localhost", port=33000, database="sample", user="dba", password=""
+        )
+
+    def test_explicit_settings_and_options_reach_the_driver(self):
+        wrapper = make_wrapper(
+            NAME="orders",
+            HOST="db.internal",
+            PORT="33100",
+            USER="app",
+            PASSWORD="secret",
+            OPTIONS={"connect_timeout": 5, "charset": "utf-8"},
+        )
+        with patch.object(pycubrid, "connect", return_value=fake_driver_connection()) as connect:
+            wrapper.connect()
+        connect.assert_called_once_with(
+            host="db.internal",
+            port=33100,
+            database="orders",
+            user="app",
+            password="secret",
+            connect_timeout=5,
+            charset="utf-8",
+        )
+
+    def test_integer_port_is_accepted(self):
+        params = make_wrapper(NAME="sample", PORT=33200).get_connection_params()
+        self.assertEqual(params["port"], 33200)
+
+    def test_missing_name_fails_before_any_network_io(self):
+        wrapper = make_wrapper(NAME="")
+        with patch.object(pycubrid, "connect") as connect:
+            with self.assertRaisesRegex(ImproperlyConfigured, "NAME"):
+                wrapper.ensure_connection()
+        connect.assert_not_called()
+        self.assertIsNone(wrapper.connection)
+
+    def test_driver_connection_error_becomes_django_operational_error(self):
+        wrapper = make_wrapper(NAME="sample")
+        failure = pycubrid.OperationalError("connection refused")
+        with patch.object(pycubrid, "connect", side_effect=failure):
+            with self.assertRaises(OperationalError) as raised:
+                wrapper.ensure_connection()
+        self.assertIs(raised.exception.__cause__, failure)
+        self.assertIsNone(wrapper.connection)
+
+
+class AutocommitTests(TestCase):
+    def test_autocommit_setting_is_forwarded_on_connect(self):
+        for autocommit in (True, False):
+            with self.subTest(AUTOCOMMIT=autocommit):
+                wrapper = make_wrapper(NAME="sample", AUTOCOMMIT=autocommit)
+                driver = fake_driver_connection()
+                with patch.object(pycubrid, "connect", return_value=driver):
+                    wrapper.connect()
+                self.assertIs(driver.autocommit, autocommit)
+                self.assertIs(wrapper.get_autocommit(), autocommit)
+
+    def test_autocommit_transitions_reach_the_driver(self):
+        wrapper = make_wrapper(NAME="sample")
+        driver = fake_driver_connection()
+        with patch.object(pycubrid, "connect", return_value=driver):
+            wrapper.connect()
+        wrapper.set_autocommit(False)
+        self.assertIs(driver.autocommit, False)
+        wrapper.set_autocommit(True)
+        self.assertIs(driver.autocommit, True)
+
+    def test_driver_error_while_switching_autocommit_is_wrapped(self):
+        wrapper = make_wrapper(NAME="sample")
+        driver = fake_driver_connection()
+        with patch.object(pycubrid, "connect", return_value=driver):
+            wrapper.connect()
+        failure = pycubrid.OperationalError("connection lost")
+        type(driver).autocommit = PropertyMock(side_effect=failure)
+        with self.assertRaises(OperationalError) as raised:
+            wrapper.set_autocommit(False)
+        self.assertIs(raised.exception.__cause__, failure)
+
+
+class UsabilityTests(TestCase):
+    def setUp(self):
+        self.wrapper = make_wrapper(NAME="sample")
+        self.wrapper.connection = Mock(name="pycubrid connection")
+
+    def test_ping_is_called_without_reconnecting(self):
+        self.wrapper.connection.ping.return_value = True
+        self.assertIs(self.wrapper.is_usable(), True)
+        self.wrapper.connection.ping.assert_called_once_with(reconnect=False)
+
+    def test_failed_ping_result_is_returned(self):
+        self.wrapper.connection.ping.return_value = False
+        self.assertIs(self.wrapper.is_usable(), False)
+
+    def test_driver_error_means_unusable(self):
+        self.wrapper.connection.ping.side_effect = pycubrid.OperationalError("gone")
+        self.assertIs(self.wrapper.is_usable(), False)
+
+    def test_other_errors_are_not_swallowed(self):
+        self.wrapper.connection.ping.side_effect = RuntimeError("bug")
+        with self.assertRaises(RuntimeError):
+            self.wrapper.is_usable()
