@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
@@ -53,9 +54,6 @@ class Cursor:
         return self
 
     def executemany(self, sql: str, param_list: Sequence[Sequence[Any]]) -> Cursor:
-        # Django logs a batch without last_executed_query(); a direct caller that
-        # asks about the batch gets it rendered from its own arguments.
-        self.executed_query = None
         self.cursor.executemany(convert_placeholders(sql), param_list)
         return self
 
@@ -80,22 +78,33 @@ class CursorDebugWrapper(backend_utils.CursorDebugWrapper):
         cursor.render_statement = partial(db.ops.last_executed_query, None)
         self._depth = 0
 
-    def execute(self, sql: Any, params: Any = None) -> Any:
-        # The rendered statement belongs to this call: cleared first, so a call that
+    @contextmanager
+    def _statement_scope(self) -> Iterator[None]:
+        # The rendered statement belongs to one call: cleared first, so a call that
         # a wrapper stops before it reaches the cursor is logged with the SQL Django
-        # passed, and restored afterwards when an execute wrapper ran this call
-        # inside another one (through context["cursor"]), so the outer call is
-        # logged with its own statement. After a top-level call it stays readable.
+        # passed (and a batch, which Django logs without last_executed_query(), is
+        # never described by an earlier statement), and restored afterwards when an
+        # execute wrapper made this call inside another one (through
+        # context["cursor"]), so the outer call is logged with its own statement.
+        # After a top-level call it stays readable.
         cursor = self.cursor
         outer = cursor.executed_query
         cursor.executed_query = None
         self._depth += 1
         try:
-            return super().execute(sql, params)
+            yield
         finally:
             self._depth -= 1
             if self._depth:
                 cursor.executed_query = outer
+
+    def execute(self, sql: Any, params: Any = None) -> Any:
+        with self._statement_scope():
+            return super().execute(sql, params)
+
+    def executemany(self, sql: Any, param_list: Any) -> Any:
+        with self._statement_scope():
+            return super().executemany(sql, param_list)
 
 
 class DatabaseWrapper(BaseDatabaseWrapper):

@@ -197,12 +197,36 @@ class ExecutedStatementTests(TestCase):
         self.assertEqual(ops.last_executed_query(self.cursor.cursor, "SELECT 9", None), "SELECT 1")
 
     def test_a_batch_is_not_described_by_the_previous_statement(self):
+        class Blocked(Exception):
+            pass
+
+        def block(execute, sql, params, many, context):
+            raise Blocked
+
+        def render():
+            return self.db.ops.last_executed_query(
+                self.cursor.cursor, "INSERT INTO t VALUES (%s)", [[1], [2]]
+            )
+
         self.cursor.execute("SELECT %s", [1])
         self.cursor.executemany("INSERT INTO t VALUES (%s)", [[1], [2]])
-        rendered = self.db.ops.last_executed_query(
-            self.cursor.cursor, "INSERT INTO t VALUES (%s)", [[1], [2]]
-        )
-        self.assertTrue(rendered.startswith("QUERY = 'INSERT INTO t"), rendered)
+        self.assertTrue(render().startswith("QUERY = 'INSERT INTO t"), render())
+        self.cursor.execute("SELECT %s", [1])
+        with self.db.execute_wrapper(block), self.assertRaises(Blocked):
+            self.cursor.executemany("INSERT INTO t VALUES (%s)", [[1], [2]])
+        self.assertTrue(render().startswith("QUERY = 'INSERT INTO t"), render())
+
+    def test_a_nested_batch_keeps_the_outer_statement(self):
+        def batch_after_running(execute, sql, params, many, context):
+            if not many and sql.startswith("SELECT"):
+                result = execute(f"/* rewritten */ {sql}", params, many, context)
+                context["cursor"].executemany("INSERT INTO t VALUES (%s)", [[1]])
+                return result
+            return execute(sql, params, many, context)
+
+        with self.db.execute_wrapper(batch_after_running):
+            self.cursor.execute("SELECT %s", [3])
+        self.assertEqual(self.logged(), "/* rewritten */ SELECT 3")
 
     def test_without_the_debug_cursor_the_arguments_are_rendered(self):
         cursor = Cursor(Mock())
