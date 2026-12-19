@@ -59,6 +59,15 @@ class BrokenZone(tzinfo):
         raise ValueError("broken")
 
 
+class BrokenKeyZone(tzinfo):
+    @property
+    def key(self):
+        raise ValueError("broken")
+
+    def utcoffset(self, dt):
+        return timedelta(hours=1)
+
+
 ZURICH = ZoneInfo("Europe/Zurich")
 NEW_YORK = ZoneInfo("America/New_York")
 # Values pycubrid binds, for comparing sql_literal() with pycubrid's own renderer.
@@ -233,6 +242,9 @@ class LastExecutedQueryTests(TestCase):
         self.assertTrue(last_query("SELECT %s, %s", [1]).startswith("QUERY = "))
         broken = datetime(2024, 1, 2, tzinfo=BrokenZone())
         self.assertTrue(last_query("SELECT %s, %s", [broken]).startswith("QUERY = "))
+        # A parameter that can't be rendered (pycubrid refuses it too) doesn't raise.
+        broken_key = datetime(2024, 1, 2, tzinfo=BrokenKeyZone())
+        self.assertTrue(last_query("SELECT %s", [broken_key]).startswith("QUERY = "))
 
     def test_matches_the_executed_sql(self):
         sql = "SELECT " + ", ".join(["%s"] * len(DRIVER_VALUES)) + " FROM db_root WHERE 2-%s"

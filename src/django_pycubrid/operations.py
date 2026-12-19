@@ -272,7 +272,12 @@ class DatabaseOperations(BaseDatabaseOperations):
             and not any(isinstance(param, (list, tuple)) for param in params)
             and sum(token == "%s" for token in PARAMETER_TOKEN.findall(sql)) == len(params)
         ):
-            rendered = self._literals(params)
+            try:
+                rendered = self._literals(params)
+            except Exception:
+                # A parameter pycubrid can't bind either, such as one whose tzinfo
+                # raises; Django calls this while reporting the query's own error.
+                rendered = None
             if rendered is not None:
                 literals = iter(rendered)
 
