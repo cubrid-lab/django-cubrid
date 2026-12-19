@@ -242,6 +242,80 @@ def check_dates(Event):
     Event.objects.all().delete()
 
 
+def check_durations(Span):
+    """Duration and datetime arithmetic: DurationField is BIGINT microseconds."""
+    from datetime import date, datetime, time, timedelta
+    from zoneinfo import ZoneInfo
+
+    from django.db.models import DurationField, ExpressionWrapper, F, Sum, Value
+    from django.db.models.functions import Now
+
+    utc = ZoneInfo("UTC")
+    start = datetime(2024, 1, 1, 10, 0, 0, 250000, tzinfo=utc)
+    span = Span.objects.create(
+        start=start,
+        end=datetime(2024, 1, 2, 12, 30, 0, 750000, tzinfo=utc),
+        day=date(2024, 1, 1),
+        at=time(23, 30),
+        length=timedelta(hours=1, minutes=30),
+    )
+    row = Span.objects.annotate(
+        elapsed=F("end") - F("start"),
+        later=F("start") + timedelta(days=1, milliseconds=500),
+        later_by_column=F("start") + F("length"),
+        earlier_by_column=F("start") - F("length"),
+        column_first=F("length") + F("start"),
+        day_later=F("day") + timedelta(hours=36),
+        at_later=F("at") + timedelta(hours=1),
+        at_earlier=F("at") - F("length"),
+        days=F("day") - Value(date(2023, 12, 25)),
+        hours=F("at") - Value(time(20, 0)),
+        double=ExpressionWrapper(F("length") * 2, output_field=DurationField()),
+        scaled=ExpressionWrapper(F("length") / 2.5, output_field=DurationField()),
+        age=Now() - F("start"),
+    ).get(pk=span.pk)
+    expected = {
+        "elapsed": timedelta(days=1, hours=2, minutes=30, milliseconds=500),
+        "later": datetime(2024, 1, 2, 10, 0, 0, 750000, tzinfo=utc),
+        "later_by_column": datetime(2024, 1, 1, 11, 30, 0, 250000, tzinfo=utc),
+        "earlier_by_column": datetime(2024, 1, 1, 8, 30, 0, 250000, tzinfo=utc),
+        "column_first": datetime(2024, 1, 1, 11, 30, 0, 250000, tzinfo=utc),
+        # A date plus a duration is a datetime, as on Django's other backends.
+        "day_later": datetime(2024, 1, 2, 12, 0, tzinfo=utc),
+        # TIME arithmetic wraps around midnight.
+        "at_later": time(0, 30),
+        "at_earlier": time(22, 0),
+        "days": timedelta(days=7),
+        "hours": timedelta(hours=3, minutes=30),
+        "double": timedelta(hours=3),
+        "scaled": timedelta(minutes=36),
+    }
+    for name, value in expected.items():
+        assert getattr(row, name) == value, (name, getattr(row, name), value)
+    assert row.age > timedelta(days=365), row.age
+
+    # Filters and updates with duration arithmetic on both sides.
+    spans = Span.objects.filter(pk=span.pk)
+    assert spans.filter(end__gt=F("start") + F("length")).exists()
+    assert not spans.filter(end__lt=F("start") + F("length")).exists()
+    assert spans.filter(length__lt=F("end") - F("start")).exists()
+    assert spans.filter(start__lt=Value(start) + timedelta(milliseconds=1)).exists()
+    assert not spans.filter(start__lt=Value(start) - timedelta(milliseconds=1)).exists()
+    # Durations past 2**31 milliseconds (about 24.8 days), e.g. "the last 40 days".
+    assert spans.filter(start__gt=Value(start) - timedelta(days=40)).exists()
+    assert not spans.filter(start__gt=Value(start) + timedelta(days=40)).exists()
+    assert spans.filter(start__lt=F("end") + timedelta(days=400)).exists()
+    spans.update(end=F("end") + timedelta(hours=1), length=F("length") + timedelta(minutes=5))
+    span.refresh_from_db()
+    assert span.end == datetime(2024, 1, 2, 13, 30, 0, 750000, tzinfo=utc), span.end
+    assert span.length == timedelta(hours=1, minutes=35), span.length
+
+    # Sum of no rows falls back to a default computed in the database.
+    empty = Span.objects.filter(pk=-1).aggregate(total=Sum("length", default=Now() - Now()))
+    assert empty["total"] == timedelta(0), empty
+    span.delete()
+
+
 def check_field_types(Typed):
     """Every mapped field type round-trips, including NULL and boundary values."""
     from datetime import timedelta
@@ -453,6 +527,188 @@ def check_flush(Writer, Book, Category):
         finally:
             cursor.execute('DROP TABLE IF EXISTS "ZzChild", "AaParent"')
 
+    # allow_cascade also empties tables outside the set that reference it, through
+    # another outside table too; without it they are left alone.
+    writers = Writer._meta.db_table
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "CREATE TABLE smoke_cascade_note (id INT PRIMARY KEY, writer_id BIGINT NOT NULL "
+            f"REFERENCES {writers} (id), self_id INT REFERENCES smoke_cascade_note (id))"
+        )
+        cursor.execute(
+            "CREATE TABLE smoke_cascade_tag (id INT PRIMARY KEY, note_id INT NOT NULL "
+            "REFERENCES smoke_cascade_note (id))"
+        )
+        try:
+            plain = connection.ops.sql_flush(no_style(), [writers])
+            assert not any("smoke_cascade" in sql for sql in plain), plain
+            author = Writer.objects.create(name="Cascade", email="cascade@example.com")
+            cursor.execute("INSERT INTO smoke_cascade_note VALUES (1, %s, NULL)", [author.pk])
+            cursor.execute("INSERT INTO smoke_cascade_note VALUES (2, %s, 1)", [author.pk])
+            cursor.execute("INSERT INTO smoke_cascade_tag VALUES (1, 2)")
+            statements = connection.ops.sql_flush(no_style(), [writers], allow_cascade=True)
+            connection.ops.execute_sql_flush(statements)
+            assert not Writer.objects.exists(), statements
+            for table in ("smoke_cascade_note", "smoke_cascade_tag"):
+                cursor.execute(f"SELECT COUNT(*) FROM {table}")
+                assert cursor.fetchone() == (0,), (table, statements)
+        finally:
+            cursor.execute("DROP TABLE IF EXISTS smoke_cascade_tag, smoke_cascade_note")
+
+
+def check_relations():
+    """ManyToManyField (automatic and explicit through tables) and OneToOneField."""
+    from django.db import IntegrityError
+    from django.test.utils import CaptureQueriesContext
+    from smoke_relations.models import (
+        Article,
+        Club,
+        Membership,
+        Person,
+        Place,
+        Profile,
+        Restaurant,
+        Tag,
+    )
+
+    # Migrations that remove and add a many-to-many field (its through table).
+    readers_table = Article.readers.through._meta.db_table
+    assert readers_table in connection.introspection.table_names()
+    call_command("migrate", "smoke_relations", "0001", interactive=False)
+    assert readers_table not in connection.introspection.table_names()
+    call_command("migrate", "smoke_relations", interactive=False)
+    assert readers_table in connection.introspection.table_names()
+
+    python, django_tag, cubrid = (
+        Tag.objects.create(name=n) for n in ("python", "django", "cubrid")
+    )
+    first = Article.objects.create(title="first")
+    second = Article.objects.create(title="second")
+    first.tags.add(python, django_tag)
+    # Adding rows that already exist, also twice in one call, adds nothing
+    # (DatabaseFeatures.supports_ignore_conflicts is False, so Django skips them).
+    first.tags.add(python, python)
+    first.tags.add(python.pk)
+    assert sorted(first.tags.values_list("name", flat=True)) == ["django", "python"]
+    assert first.tags.through.objects.filter(article=first).count() == 2
+    first.tags.remove(django_tag)
+    assert list(first.tags.all()) == [python]
+    first.tags.set([cubrid, python])
+    assert sorted(t.name for t in first.tags.all()) == ["cubrid", "python"]
+    second.tags.set([python])
+    # Reverse access and filters across the relation.
+    assert sorted(a.title for a in python.articles.all()) == ["first", "second"]
+    assert list(Article.objects.filter(tags__name="cubrid")) == [first]
+    assert Article.objects.filter(tags__name__in=["python", "cubrid"]).distinct().count() == 2
+    assert Tag.objects.filter(articles__title="second").get() == python
+    python.articles.remove(second)
+    assert not second.tags.exists()
+    first.tags.clear()
+    assert not first.tags.exists()
+    assert first.tags.through.objects.count() == 0
+
+    # prefetch_related reads each relation in one query.
+    first.tags.set([python, cubrid])
+    second.tags.set([django_tag])
+    with CaptureQueriesContext(connection) as queries:
+        tags = {
+            a.title: sorted(t.name for t in a.tags.all())
+            for a in Article.objects.prefetch_related("tags")
+        }
+    assert tags == {"first": ["cubrid", "python"], "second": ["django"]}, tags
+    assert len(queries) == 2, queries.captured_queries
+
+    # Deleting either side removes its through rows.
+    second.delete()
+    assert first.tags.through.objects.count() == 2
+    python.delete()
+    assert list(first.tags.all()) == [cubrid]
+
+    # The many-to-many field added by migration 0002.
+    ann, bob = Person.objects.create(name="ann"), Person.objects.create(name="bob")
+    first.readers.add(ann, bob)
+    assert list(ann.read_articles.all()) == [first]
+
+    # An explicit through model.
+    club = Club.objects.create(name="chess")
+    Membership.objects.create(person=ann, club=club, role="chair")
+    club.members.add(bob, through_defaults={"role": "guest"})
+    club.members.add(bob, through_defaults={"role": "ignored"})
+    assert Membership.objects.get(person=bob).role == "guest"
+    assert sorted(club.members.values_list("name", flat=True)) == ["ann", "bob"]
+    assert list(ann.clubs.all()) == [club]
+    assert list(Person.objects.filter(membership__role="chair")) == [ann]
+    try:
+        with transaction.atomic():
+            Membership.objects.create(person=ann, club=club, role="again")
+    except IntegrityError:
+        pass
+    else:
+        raise AssertionError("A duplicate membership was stored.")
+    club.members.remove(ann)
+    assert list(club.members.all()) == [bob]
+    club.members.set([ann], through_defaults={"role": "back"})
+    assert list(Membership.objects.values_list("person__name", "role")) == [("ann", "back")]
+    club.members.clear()
+    assert not Membership.objects.exists()
+
+    # OneToOneField: forward and reverse access, the unique constraint.
+    profile = Profile.objects.create(person=ann, bio="hello")
+    assert Person.objects.get(pk=ann.pk).profile == profile
+    assert Profile.objects.select_related("person").get(pk=profile.pk).person.name == "ann"
+    assert Person.objects.filter(profile__bio="hello").get() == ann
+    try:
+        Person.objects.get(pk=bob.pk).profile
+    except Person.profile.RelatedObjectDoesNotExist:
+        pass
+    else:
+        raise AssertionError("bob has no profile")
+    try:
+        with transaction.atomic():
+            Profile.objects.create(person=ann, bio="second")
+    except IntegrityError:
+        pass
+    else:
+        raise AssertionError("A second profile for the same person was stored.")
+    ann.delete()
+    assert not Profile.objects.exists()
+
+    # Multi-table inheritance: the child's primary key is a OneToOneField.
+    restaurant = Restaurant.objects.create(name="slice", serves_pizza=True)
+    assert restaurant.pk == restaurant.place_ptr_id
+    place = Place.objects.get(name="slice")
+    assert place.restaurant.serves_pizza
+    assert list(Restaurant.objects.filter(name="slice")) == [restaurant]
+    restaurant.delete()
+    assert not Place.objects.exists()
+
+    for model in (Article, Tag, Person, Club):
+        model.objects.all().delete()
+
+
+def check_composite_foreign_key():
+    """Introspection reports every column of a foreign key over two columns."""
+    parent, child = "smoke_composite_parent", "smoke_composite_child"
+    with connection.cursor() as cursor:
+        cursor.execute(f"CREATE TABLE {parent} (a INT, b VARCHAR(10), PRIMARY KEY (a, b))")
+        cursor.execute(
+            f"CREATE TABLE {child} (id INT PRIMARY KEY, y VARCHAR(10), x INT, "
+            f"CONSTRAINT fk_smoke_composite FOREIGN KEY (x, y) REFERENCES {parent} (a, b))"
+        )
+        try:
+            introspection = connection.introspection
+            constraints = introspection.get_constraints(cursor, child)
+            key = constraints["fk_smoke_composite"]
+            assert key["columns"] == ["x", "y"], constraints
+            assert key["foreign_key"] == (parent, "a"), constraints
+            assert len(key["orders"]) == 2 and not key["index"], constraints
+            assert introspection.get_relations(cursor, child) == {
+                "x": ("a", parent),
+                "y": ("b", parent),
+            }
+        finally:
+            cursor.execute(f"DROP TABLE IF EXISTS {child}, {parent}")
+
 
 def check_owner_isolation(Writer):
     """Introspection as DBA ignores another user's table with the same name."""
@@ -475,6 +731,146 @@ def check_owner_isolation(Writer):
             cursor.execute(f"DROP USER {owner}")
 
 
+def check_mixed_case_identifiers():
+    """Mixed-case db_table and db_column: migrate, introspect, query, flush, reverse."""
+    from django.db.models import Count
+    from smoke_case.models import Item, Owner
+
+    call_command("migrate", "smoke_case", interactive=False)
+    introspection = connection.introspection
+    tables = introspection.table_names()
+    for model in (Item, Owner):
+        assert introspection.identifier_converter(model._meta.db_table) in tables, tables
+    assert set(introspection.django_table_names(only_existing=True)) >= {
+        Item._meta.db_table,
+        Owner._meta.db_table,
+    }
+    with connection.cursor() as cursor:
+        columns = [c.name for c in introspection.get_table_description(cursor, "Smoke_Case_Item")]
+        assert columns == ["id", "itemlabel", "ownerref", "size_value"], columns
+        constraints = introspection.get_constraints(cursor, Item._meta.db_table)
+        relations = introspection.get_relations(cursor, Item._meta.db_table)
+        sequences = introspection.get_sequences(cursor, Item._meta.db_table)
+    assert relations == {"ownerref": ("id", "smoke_case_owner")}, relations
+    assert [s["column"] for s in sequences] == ["id"], sequences
+    by_name = {name.lower(): c for name, c in constraints.items()}
+    assert by_name["smoke_case_size_idx"]["columns"] == ["size_value", "itemlabel"], by_name
+    assert by_name["smoke_case_size_idx"]["orders"] == ["ASC", "DESC"], by_name
+    assert by_name["smoke_case_owner_label"]["unique"], by_name
+    assert any(c["foreign_key"] for c in constraints.values()), constraints
+    assert any(c["index"] and c["columns"] == ["itemlabel"] for c in constraints.values())
+
+    alice = Owner.objects.create(name="Alice")
+    Item.objects.create(label="first", owner=alice, size=2)
+    Item.objects.create(label="second", owner=alice, size=3)
+    assert Owner.objects.annotate(n=Count("item")).get().n == 2
+    assert list(
+        Item.objects.filter(owner__name="Alice").order_by("-size").values_list("label", flat=True)
+    ) == ["second", "first"]
+    raw = Item.objects.raw('SELECT "id", "ItemLabel", "Size_Value" FROM "Smoke_Case_Item"')
+    assert sorted((item.label, item.size) for item in raw) == [("first", 2), ("second", 3)]
+    # A column rename that only changes case is a no-op in CUBRID.
+    old_field = Item._meta.get_field("size")
+    new_field = models_copy(old_field, db_column="SIZE_VALUE")
+    with connection.schema_editor() as editor:
+        editor.alter_field(Item, old_field, new_field)
+    assert Item.objects.filter(size=3).count() == 1
+
+    call_command("flush", interactive=False)
+    assert not Item.objects.exists() and not Owner.objects.exists()
+    call_command("migrate", "smoke_case", "zero", interactive=False)
+    tables = connection.introspection.table_names()
+    assert not {"smoke_case_item", "smoke_case_owner"} & set(tables), tables
+
+
+def models_copy(field, **changes):
+    """A copy of a model field with some constructor arguments changed."""
+    name, path, args, kwargs = field.deconstruct()
+    new_field = field.__class__(*args, **{**kwargs, **changes})
+    new_field.set_attributes_from_name(name)
+    new_field.model = field.model
+    return new_field
+
+
+def check_non_pk_foreign_key_alter(City, Country):
+    """AlterField between a key to a unique column and a key to the primary key."""
+    from django.db import models
+
+    def visited_from(**kwargs):
+        field = models.ForeignKey(
+            Country, models.SET_NULL, null=True, related_name="visitors", **kwargs
+        )
+        field.set_attributes_from_name("visited_from")
+        field.model = City
+        return field
+
+    def keys():
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(cursor, City._meta.db_table)
+        column = [c for c in constraints.values() if c["columns"] == ["visited_from_id"]]
+        return [tuple(map(str.lower, c["foreign_key"])) for c in column if c["foreign_key"]], [
+            c for c in column if c["index"]
+        ]
+
+    to_code, to_pk = visited_from(to_field="code"), visited_from()
+    with connection.schema_editor() as editor:
+        editor.alter_field(City, to_code, to_pk)
+    foreign, indexes = keys()
+    assert foreign == [(Country._meta.db_table, "id")] and not indexes, (foreign, indexes)
+    with connection.schema_editor() as editor:
+        editor.alter_field(City, to_pk, to_code)
+    foreign, indexes = keys()
+    assert not foreign and indexes, (foreign, indexes)
+
+
+def check_non_pk_foreign_key():
+    """ForeignKey(to_field=...) to a unique column that isn't the primary key.
+
+    CUBRID only accepts foreign keys to the primary key, so these columns get an index
+    and no database constraint, and the system check framework says so.
+    """
+    from django.core import checks
+    from smoke_tofield.models import City, Country
+
+    call_command("migrate", "smoke_tofield", interactive=False)
+    warnings = [m for m in checks.run_checks(databases=["default"]) if m.id == "cubrid.W001"]
+    assert {m.obj for m in warnings} == {
+        City._meta.get_field("country"),
+        City._meta.get_field("visited_from"),
+    }, warnings
+    with connection.cursor() as cursor:
+        constraints = connection.introspection.get_constraints(cursor, City._meta.db_table)
+    assert not [c for c in constraints.values() if c["foreign_key"]], constraints
+    indexed = {tuple(c["columns"]) for c in constraints.values() if c["index"]}
+    assert {("country_id",), ("visited_from_id",)} <= indexed, constraints
+
+    check_non_pk_foreign_key_alter(City, Country)
+
+    korea = Country.objects.create(code="KR", name="Korea")
+    japan = Country.objects.create(code="JP", name="Japan")
+    seoul = City.objects.create(name="Seoul", country=korea, visited_from=japan)
+    City.objects.create(name="Busan", country_id="KR")
+    City.objects.create(name="Osaka", country=japan)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f'SELECT "country_id" FROM "{City._meta.db_table}" WHERE "id" = %s', [seoul.pk]
+        )
+        assert cursor.fetchone() == ("KR",)
+    assert City.objects.select_related("country").get(name="Seoul").country.name == "Korea"
+    assert set(korea.city_set.values_list("name", flat=True)) == {"Seoul", "Busan"}
+    assert list(City.objects.filter(country__name="Japan").values_list("name", flat=True)) == [
+        "Osaka"
+    ]
+    assert list(japan.visitors.values_list("name", flat=True)) == ["Seoul"]
+    # Without a database constraint, Django's on_delete handling keeps rows consistent.
+    japan.delete()
+    assert City.objects.get(name="Seoul").visited_from is None
+    assert set(City.objects.values_list("name", flat=True)) == {"Seoul", "Busan"}
+    call_command("migrate", "smoke_tofield", "zero", interactive=False)
+    tables = connection.introspection.table_names()
+    assert not {City._meta.db_table, Country._meta.db_table} & set(tables), tables
+
+
 def main():
     reader = f"django_reader_{uuid4().hex[:8]}"
     database = {
@@ -486,7 +882,13 @@ def main():
         "PASSWORD": os.environ["CUBRID_PASSWORD"],
     }
     settings.configure(
-        INSTALLED_APPS=["smoke_app"],
+        INSTALLED_APPS=[
+            "smoke_app",
+            "smoke_durations",
+            "smoke_relations",
+            "smoke_case",
+            "smoke_tofield",
+        ],
         DEFAULT_AUTO_FIELD="django.db.models.BigAutoField",
         USE_TZ=True,
         TIME_ZONE="UTC",
@@ -498,6 +900,7 @@ def main():
     django.setup()
 
     from smoke_app.models import Book, Category, Event, ExistingItem, Item, Typed, Writer
+    from smoke_durations.models import Span
 
     if connection.introspection.table_names():
         raise RuntimeError("The smoke test requires an empty, disposable database.")
@@ -510,6 +913,8 @@ def main():
         call_command("migrate", "smoke_app", "0004", interactive=False)
         seed_before_schema_changes()
         call_command("migrate", "smoke_app", interactive=False)
+        call_command("migrate", "smoke_durations", interactive=False)
+        call_command("migrate", "smoke_relations", interactive=False)
 
         item = Item.objects.create(name="O'Reilly", count=1)
         assert item.pk is not None
@@ -537,9 +942,14 @@ def main():
         check_lookups(Item)
         check_dates(Event)
         check_field_types(Typed)
+        check_durations(Span)
         check_schema(Writer, Book)
         check_flush(Writer, Book, Category)
+        check_composite_foreign_key()
+        check_relations()
         check_owner_isolation(Writer)
+        check_mixed_case_identifiers()
+        check_non_pk_foreign_key()
 
         with connection.cursor() as cursor:
             cursor.execute(
@@ -573,6 +983,12 @@ def main():
                             "The reader could update a table with only SELECT granted."
                         )
                     assert ExistingItem.objects.get(pk=1).name == "existing record"
+                    # SELECTs without a table end in bare_select_suffix (FROM db_root);
+                    # an account with no grants of its own must be able to run them.
+                    suffix = connections["reader"].features.bare_select_suffix
+                    with connections["reader"].cursor() as cursor:
+                        cursor.execute(f"SELECT 1{suffix}")
+                        assert cursor.fetchone() == (1,), suffix
                 finally:
                     connections["reader"].close()
                     with connection.cursor() as cursor:
@@ -584,6 +1000,8 @@ def main():
             with connection.cursor() as cursor:
                 cursor.execute("DROP TABLE django_pycubrid_existing")
 
+        call_command("migrate", "smoke_durations", "zero", interactive=False)
+        call_command("migrate", "smoke_relations", "zero", interactive=False)
         call_command("migrate", "smoke_app", "zero", interactive=False)
         tables = connection.introspection.table_names()
         assert Item._meta.db_table not in tables
@@ -591,6 +1009,8 @@ def main():
         assert Typed._meta.db_table not in tables
         assert not {Writer._meta.db_table, Book._meta.db_table, "smoke_app_author"} & set(tables)
         assert Category._meta.db_table not in tables
+        assert Span._meta.db_table not in tables
+        assert not [t for t in tables if t.startswith("smoke_relations_")], tables
         print("PASS: CUBRID", ".".join(map(str, connection.get_database_version())))
     finally:
         connection.close()
