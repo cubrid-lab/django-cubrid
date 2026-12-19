@@ -1,0 +1,41 @@
+name: Bug report
+description: Report a reproducible problem in django-cubrid
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write the issue in English and keep the `fix:` title prefix.
+        Include the failing SQL when you have it, and the result of running it
+        directly on the server with `csql`. Don't include passwords or other
+        credentials.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened
+      description: What went wrong, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: How to reproduce
+      description: A minimal model and the ORM call or migration that fails.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error output
+      description: The full traceback or error message.
+      render: text
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: django-pycubrid, Django, pycubrid, Python and CUBRID server versions.
+      placeholder: "django-pycubrid 0.1.0.dev0, Django 5.2.20, pycubrid 1.18.0, Python 3.12, CUBRID 11.4.7"
+    validations:
+      required: true

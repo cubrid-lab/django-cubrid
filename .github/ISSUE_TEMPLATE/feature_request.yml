@@ -1,0 +1,28 @@
+name: Feature request
+description: Ask for a Django feature, field, lookup or command that the backend doesn't support yet
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write the issue in English and keep a type prefix (`feat:`, `docs:`, `ci:` ...).
+        Check docs/SUPPORT_MATRIX.md first; it lists what is verified, declared and
+        unsupported.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you're trying to do, and where the backend stops you.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The behavior you'd like, and any CUBRID feature it depends on.
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: How we'll know it works, ideally as checks against a real CUBRID server.

@@ -1,0 +1,40 @@
+# Weekly dependency updates. Minor and patch updates of the development tools are
+# grouped into one pull request per ecosystem. Django and pycubrid, whose versions
+# define what this backend supports, always get their own pull requests, and Django
+# gets only patch releases.
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore(deps)"
+    open-pull-requests-limit: 5
+    ignore:
+      # A new Django feature release changes what the backend must support; move
+      # to it deliberately, with CI and docs/SUPPORT_MATRIX.md, not by Dependabot.
+      - dependency-name: "django"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+    groups:
+      dev-tools:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "django"
+          - "pycubrid"
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      actions:
+        patterns:
+          - "*"

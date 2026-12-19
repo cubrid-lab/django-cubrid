@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Support matrix
+    url: https://github.com/cubrid-lab/django-cubrid/blob/main/docs/SUPPORT_MATRIX.md
+    about: What the backend supports today, and its known limitations
+  - name: CUBRID documentation
+    url: https://www.cubrid.org/documentation
+    about: Official CUBRID database documentation
