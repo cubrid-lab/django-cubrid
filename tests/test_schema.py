@@ -81,6 +81,21 @@ class Office(models.Model):
         app_label = "schema_sql"
 
 
+class Rack(models.Model):
+    label = models.CharField(max_length=30, db_index=True)
+
+    class Meta:
+        app_label = "schema_sql"
+        db_table = "Rack"
+
+
+class RackSlot(models.Model):
+    rack = models.ForeignKey(Rack, models.CASCADE)
+
+    class Meta:
+        app_label = "schema_sql"
+
+
 def collected(action):
     connection = connections["default"]
     with connection.schema_editor(collect_sql=True, atomic=False) as editor:
@@ -160,6 +175,49 @@ class SchemaSqlTests(TestCase):
         new = field(Shelf, "label", models.CharField(max_length=40, db_column="Label"))
         sql = collected(lambda editor: editor.alter_field(Shelf, old, new))
         self.assertEqual(sql, ['ALTER TABLE "schema_sql_shelf" MODIFY "label" VARCHAR(40);'])
+
+    def test_case_only_table_rename_moves_deferred_references(self):
+        # The index and the foreign key are deferred until the end of the migration; a
+        # later real rename must find them under the spelling of the case-only one.
+        def rename(editor):
+            editor.create_model(Rack)
+            editor.create_model(RackSlot)
+            editor.alter_db_table(Rack, "Rack", "rack")
+            # Django fixes an index name the first time the statement is rendered, so
+            # ask the references instead of rendering them.
+            self.assertTrue(all(sql.references_table("rack") for sql in editor.deferred_sql))
+            editor.alter_db_table(Rack, "rack", "Shelves")
+
+        sql = collected(rename)
+        self.assertEqual(sql[2], 'ALTER TABLE "rack" RENAME TO "Shelves";')
+        self.assertRegex(sql[3], r'^CREATE INDEX "Shelves_label_\w+" ON "Shelves" \("label"\);$')
+        self.assertRegex(
+            sql[4],
+            r'^ALTER TABLE "schema_sql_rackslot" ADD CONSTRAINT "\w+_fk_Shelves_id" '
+            r'FOREIGN KEY \("rack_id"\) REFERENCES "Shelves" \("id"\);$',
+        )
+        self.assertEqual(len(sql), 5, sql)
+
+    def test_case_only_column_rename_moves_deferred_references(self):
+        label = Rack._meta.get_field("label")
+        upper = field(
+            Rack, "label", models.CharField(max_length=30, db_index=True, db_column="LABEL")
+        )
+        title = field(
+            Rack, "label", models.CharField(max_length=30, db_index=True, db_column="title")
+        )
+
+        def rename(editor):
+            editor.create_model(Rack)
+            editor.alter_field(Rack, label, upper)
+            self.assertTrue(
+                all(sql.references_column("Rack", "LABEL") for sql in editor.deferred_sql)
+            )
+            editor.alter_field(Rack, upper, title)
+
+        sql = collected(rename)
+        self.assertEqual(sql[1:-1], ['ALTER TABLE "Rack" RENAME COLUMN "LABEL" TO "title";'])
+        self.assertRegex(sql[-1], r'^CREATE INDEX "Rack_title_\w+" ON "Rack" \("title"\);$')
 
     def test_literal_defaults(self):
         editor = connections["default"].schema_editor(collect_sql=True)
