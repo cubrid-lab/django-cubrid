@@ -1,0 +1,29 @@
+.PHONY: help install test build live-smoke
+
+# Every target runs through uv and the committed uv.lock; nothing uses the system pip.
+UV ?= uv
+PYTHON_VERSION ?= 3.12
+
+help: ## Show the available targets
+	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+install: ## Create .venv from uv.lock (fails if the lock is stale)
+	$(UV) sync --locked --python $(PYTHON_VERSION)
+
+test: ## Run the offline unit tests (no database or credentials needed)
+	$(UV) run --locked python -m unittest discover -s tests
+
+build: ## Build the wheel and sdist into dist/
+	$(UV) build
+
+# The live smoke test provisions fixtures as dba and leaves django_migrations behind,
+# so it needs an empty, disposable database for every run. This target never creates,
+# starts or deletes a database. CUBRID_PASSWORD may be empty but must be set.
+live-smoke: ## Run tests/live_smoke.py against a disposable CUBRID (needs CUBRID_DATABASE and CUBRID_PASSWORD)
+	@if [ -z "$${CUBRID_DATABASE:-}" ]; then \
+		echo "ERROR: set CUBRID_DATABASE to an empty, disposable CUBRID database" >&2; exit 2; \
+	fi
+	@if [ -z "$${CUBRID_PASSWORD+set}" ]; then \
+		echo "ERROR: set CUBRID_PASSWORD for the dba account (use CUBRID_PASSWORD= for an empty password)" >&2; exit 2; \
+	fi
+	$(UV) run --locked python tests/live_smoke.py

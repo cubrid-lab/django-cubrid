@@ -27,6 +27,16 @@ uv lock --check                   # the lock must match pyproject.toml
 uv sync --locked --python 3.12    # creates .venv from the lock
 ```
 
+The Makefile wraps the common commands, all through uv and the lock:
+
+| Target | What it does |
+|---|---|
+| `make install` | `uv sync --locked`; fails when the lock is stale |
+| `make test` | Offline unit tests, no database or credentials |
+| `make build` | `uv build`, wheel and sdist into `dist/` |
+| `make live-smoke` | The live smoke test; requires `CUBRID_DATABASE` and `CUBRID_PASSWORD` |
+| `make help` | Lists the targets |
+
 When you change dependencies in `pyproject.toml`, run `uv lock` and commit the
 updated `uv.lock` in the same pull request. Don't widen or narrow the public
 dependency bounds as a side effect of another change.
@@ -38,7 +48,7 @@ There are two kinds of tests, and they are not interchangeable.
 **Offline tests** need no database and no credentials:
 
 ```sh
-uv run --locked python -m unittest discover -s tests
+make test    # or: uv run --locked python -m unittest discover -s tests
 ```
 
 **The live smoke test** (`tests/live_smoke.py`) runs Django migrations, CRUD, an
@@ -50,7 +60,9 @@ atomic rollback and a read-only account check against a real CUBRID server.
   production database.
 - Pass connection settings through the environment (`CUBRID_DATABASE`,
   `CUBRID_PASSWORD`, and optionally `CUBRID_HOST` and `CUBRID_PORT`). Never commit
-  credentials.
+  credentials. `make live-smoke` stops with an error when `CUBRID_DATABASE` or
+  `CUBRID_PASSWORD` is not set (an empty password must be set explicitly). It
+  never creates, starts or deletes a database.
 
 A throwaway container with the same image CI uses:
 
@@ -59,7 +71,7 @@ docker run --rm --detach --name django-cubrid-smoke \
   --publish 127.0.0.1:33000:33000 --env CUBRID_DB=django_smoke \
   cubrid/cubrid:11.4@sha256:a8c8792f8092cb4ddf200cf0ab1bb6caac164194d9aec9d6ff2a828c3ec1b604
 # wait until the server accepts connections, then:
-CUBRID_DATABASE=django_smoke CUBRID_PASSWORD='' uv run --locked python tests/live_smoke.py
+make live-smoke CUBRID_DATABASE=django_smoke CUBRID_PASSWORD=
 docker rm -f django-cubrid-smoke
 ```
 
