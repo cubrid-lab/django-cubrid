@@ -4,6 +4,7 @@ from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest import TestCase, mock
+from unittest.mock import Mock
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -21,7 +22,7 @@ from django.db import connections
 
 from pycubrid._cursor_common import bind_parameters, format_parameter
 
-from django_pycubrid.base import convert_placeholders
+from django_pycubrid.base import Cursor, CursorDebugWrapper, convert_placeholders
 from django_pycubrid.operations import sql_literal
 
 
@@ -241,7 +242,7 @@ class LastExecutedQueryTests(TestCase):
         # The placeholders don't match the parameters; nothing is rendered then.
         self.assertTrue(last_query("SELECT %s, %s", [1]).startswith("QUERY = "))
         broken = datetime(2024, 1, 2, tzinfo=BrokenZone())
-        self.assertTrue(last_query("SELECT %s, %s", [broken]).startswith("QUERY = "))
+        self.assertTrue(last_query("SELECT %s", [broken]).startswith("QUERY = "))
         # A parameter that can't be rendered (pycubrid refuses it too) doesn't raise.
         broken_key = datetime(2024, 1, 2, tzinfo=BrokenKeyZone())
         self.assertTrue(last_query("SELECT %s", [broken_key]).startswith("QUERY = "))
@@ -268,3 +269,125 @@ class LastExecutedQueryTests(TestCase):
             self.assertEqual(last_query("SELECT %s", ["C:\\new"]), "SELECT 'C:\\new'")
         with negotiated(False):
             self.assertEqual(last_query("SELECT %s", ["C:\\new"]), "SELECT 'C:\\\\new'")
+
+
+class ExecutedStatementTests(TestCase):
+    """The debug log shows the statement the cursor ran, after execute wrappers.
+
+    Django captures the SQL for connection.queries before execute wrappers run, as
+    the upstream test backends.base.test_base.ExecuteWrapperTests.test_wrapper_debug
+    checks.
+    """
+
+    def setUp(self):
+        self.db = connections["default"]
+        self.db.queries_log.clear()
+        self.driver = Mock()
+        self.cursor = self.db.make_debug_cursor(Cursor(self.driver))
+
+    def logged(self):
+        return self.db.queries_log[-1]["sql"]
+
+    def test_the_debug_cursor_is_the_backends(self):
+        self.assertIsInstance(self.cursor, CursorDebugWrapper)
+
+    def test_logs_the_statement_a_wrapper_changed(self):
+        def comment(execute, sql, params, many, context):
+            return execute(f"/* My comment */ {sql}", [*params, 2], many, context)
+
+        with self.db.execute_wrapper(comment):
+            self.cursor.execute("SELECT %s, %s", [1])
+        self.driver.execute.assert_called_once_with("/* My comment */ SELECT ?, ?", [1, 2])
+        self.assertEqual(self.logged(), "/* My comment */ SELECT 1, 2")
+        self.cursor.execute("SELECT '100%'")
+        self.assertEqual(self.logged(), "SELECT '100%'")
+
+    def test_a_call_that_never_reached_the_cursor_logs_its_own_sql(self):
+        class Blocked(Exception):
+            pass
+
+        def block(execute, sql, params, many, context):
+            raise Blocked
+
+        self.cursor.execute("SELECT %s", [1])
+        with self.db.execute_wrapper(block), self.assertRaises(Blocked):
+            self.cursor.execute("SELECT %s", [2])
+        self.assertEqual(self.logged(), "SELECT 2")
+
+    def test_a_nested_call_does_not_replace_the_outer_statement(self):
+        class Blocked(Exception):
+            pass
+
+        def nested_then_block(execute, sql, params, many, context):
+            if sql == "SELECT 2":
+                context["cursor"].execute("SELECT 1")
+                raise Blocked
+            return execute(sql, params, many, context)
+
+        def nested_after_running(execute, sql, params, many, context):
+            if sql == "SELECT 4":
+                result = execute(sql, params, many, context)
+                context["cursor"].execute("SELECT 5")
+                return result
+            return execute(sql, params, many, context)
+
+        with self.db.execute_wrapper(nested_then_block), self.assertRaises(Blocked):
+            self.cursor.execute("SELECT 2")
+        self.assertEqual([q["sql"] for q in self.db.queries_log], ["SELECT 1", "SELECT 2"])
+        self.db.queries_log.clear()
+        with self.db.execute_wrapper(nested_after_running):
+            self.cursor.execute("SELECT 4")
+        self.assertEqual([q["sql"] for q in self.db.queries_log], ["SELECT 5", "SELECT 4"])
+
+    def test_parameters_changed_after_execute_are_not_logged(self):
+        def mutate(execute, sql, params, many, context):
+            result = execute(sql, params, many, context)
+            params[0][:] = b"b"
+            return result
+
+        with self.db.execute_wrapper(mutate):
+            self.cursor.execute("SELECT %s", [bytearray(b"a")])
+        self.assertEqual(self.logged(), "SELECT X'61'")
+
+    def test_reading_the_statement_leaves_it_in_place(self):
+        self.cursor.execute("SELECT %s", [1])
+        ops = self.db.ops
+        self.assertEqual(ops.last_executed_query(self.cursor.cursor, "SELECT 9", None), "SELECT 1")
+        self.assertEqual(ops.last_executed_query(self.cursor.cursor, "SELECT 9", None), "SELECT 1")
+
+    def test_a_batch_is_not_described_by_the_previous_statement(self):
+        class Blocked(Exception):
+            pass
+
+        def block(execute, sql, params, many, context):
+            raise Blocked
+
+        def render():
+            return self.db.ops.last_executed_query(
+                self.cursor.cursor, "INSERT INTO t VALUES (%s)", [[1], [2]]
+            )
+
+        self.cursor.execute("SELECT %s", [1])
+        self.cursor.executemany("INSERT INTO t VALUES (%s)", [[1], [2]])
+        self.assertTrue(render().startswith("QUERY = 'INSERT INTO t"), render())
+        self.cursor.execute("SELECT %s", [1])
+        with self.db.execute_wrapper(block), self.assertRaises(Blocked):
+            self.cursor.executemany("INSERT INTO t VALUES (%s)", [[1], [2]])
+        self.assertTrue(render().startswith("QUERY = 'INSERT INTO t"), render())
+
+    def test_a_nested_batch_keeps_the_outer_statement(self):
+        def batch_after_running(execute, sql, params, many, context):
+            if not many and sql.startswith("SELECT"):
+                result = execute(f"/* rewritten */ {sql}", params, many, context)
+                context["cursor"].executemany("INSERT INTO t VALUES (%s)", [[1]])
+                return result
+            return execute(sql, params, many, context)
+
+        with self.db.execute_wrapper(batch_after_running):
+            self.cursor.execute("SELECT %s", [3])
+        self.assertEqual(self.logged(), "/* rewritten */ SELECT 3")
+
+    def test_without_the_debug_cursor_the_arguments_are_rendered(self):
+        cursor = Cursor(Mock())
+        cursor.execute("SELECT %s", [1])
+        self.assertEqual(self.db.ops.last_executed_query(cursor, "SELECT %s", [2]), "SELECT 2")

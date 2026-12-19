@@ -264,7 +264,13 @@ class DatabaseOperations(BaseDatabaseOperations):
         # itself is always executed with parameters. Falls back to the base form
         # ("QUERY = ... - PARAMS = ...") for executemany() parameter lists, anything
         # whose placeholders don't line up with the parameters, and a parameter whose
-        # literal depends on a backslash mode that isn't known.
+        # literal depends on a backslash mode that isn't known. When the debug cursor
+        # (base.CursorDebugWrapper) saw the statement reach the backend's cursor, that
+        # statement is reported: Django passes ``sql`` as it was before execute
+        # wrappers (connection.execute_wrapper()) ran.
+        executed = getattr(cursor, "executed_query", None)
+        if isinstance(executed, str):
+            return executed
         if params is None:
             return sql
         if (

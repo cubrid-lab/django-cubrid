@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db import NotSupportedError
+from django.db.backends import utils as backend_utils
 from django.db.backends.base.base import BaseDatabaseWrapper
 
 from . import database
@@ -30,10 +33,18 @@ def convert_placeholders(sql: str) -> str:
 
 
 class Cursor:
+    # Set by CursorDebugWrapper on the cursors it wraps: renders each statement that
+    # execute() receives, after any execute wrappers changed it, into executed_query
+    # for DatabaseOperations.last_executed_query().
+    render_statement: Callable[[str, Any], str] | None = None
+    executed_query: str | None = None
+
     def __init__(self, cursor: DriverCursor) -> None:
         self.cursor = cursor
 
     def execute(self, sql: str, params: Sequence[Any] | Mapping[str, Any] | None = None) -> Cursor:
+        if self.render_statement is not None:
+            self.executed_query = self.render_statement(sql, params)
         if params is None:
             self.cursor.execute(sql)
         else:
@@ -51,6 +62,49 @@ class Cursor:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.cursor, name)
+
+
+class CursorDebugWrapper(backend_utils.CursorDebugWrapper):
+    """Django's debug cursor, logging each statement as the backend's cursor ran it.
+
+    Django captures the SQL for connection.queries and the django.db.backends log
+    before execute wrappers (connection.execute_wrapper()) run. The wrapped Cursor
+    renders the statement it receives instead, and
+    DatabaseOperations.last_executed_query() reports that one.
+    """
+
+    def __init__(self, cursor: Cursor, db: DatabaseWrapper) -> None:
+        super().__init__(cursor, db)
+        cursor.render_statement = partial(db.ops.last_executed_query, None)
+        self._depth = 0
+
+    @contextmanager
+    def _statement_scope(self) -> Iterator[None]:
+        # The rendered statement belongs to one call: cleared first, so a call that
+        # a wrapper stops before it reaches the cursor is logged with the SQL Django
+        # passed (and a batch, which Django logs without last_executed_query(), is
+        # never described by an earlier statement), and restored afterwards when an
+        # execute wrapper made this call inside another one (through
+        # context["cursor"]), so the outer call is logged with its own statement.
+        # After a top-level call it stays readable.
+        cursor = self.cursor
+        outer = cursor.executed_query
+        cursor.executed_query = None
+        self._depth += 1
+        try:
+            yield
+        finally:
+            self._depth -= 1
+            if self._depth:
+                cursor.executed_query = outer
+
+    def execute(self, sql: Any, params: Any = None) -> Any:
+        with self._statement_scope():
+            return super().execute(sql, params)
+
+    def executemany(self, sql: Any, param_list: Any) -> Any:
+        with self._statement_scope():
+            return super().executemany(sql, param_list)
 
 
 class DatabaseWrapper(BaseDatabaseWrapper):
@@ -168,6 +222,11 @@ class DatabaseWrapper(BaseDatabaseWrapper):
 
     def create_cursor(self, name: str | None = None) -> Cursor:
         return Cursor(self.driver.cursor())
+
+    # django-stubs 5.2.9 types the argument as a CursorWrapper; Django passes the
+    # cursor from create_cursor().
+    def make_debug_cursor(self, cursor: Cursor) -> CursorDebugWrapper:  # type: ignore[override]
+        return CursorDebugWrapper(cursor, self)
 
     def _set_autocommit(self, autocommit: bool) -> None:
         with self.wrap_database_errors:
