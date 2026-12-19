@@ -1,0 +1,57 @@
+name: PR title
+
+# Pull request titles become the commit title when squash-merged, so they follow the
+# Conventional Commits form in CONTRIBUTING.md. Runs on pull_request (never
+# pull_request_target), checks out nothing, and reads the title only from an
+# environment variable, so no pull-request-controlled code or text is executed.
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  pr-title:
+    name: PR title
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check the pull request title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+
+          TYPES = ("feat", "fix", "docs", "test", "perf", "refactor",
+                   "ci", "build", "chore", "style", "revert")
+          title = os.environ["PR_TITLE"]
+          errors = []
+          match = re.fullmatch(
+              r"(?P<type>[^\s(!:]+)(?:\((?P<scope>[^()]*)\))?!?: (?P<desc>.+)", title
+          )
+          if match is None:
+              errors.append("Use 'type: description' or 'type(scope): description'.")
+          else:
+              if match["type"] not in TYPES:
+                  errors.append(f"Unknown type {match['type']!r}; use one of: {', '.join(TYPES)}.")
+              scope = match["scope"]
+              if scope is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", scope):
+                  errors.append(f"Scope {scope!r} must be lowercase letters, digits, '-' or '_'.")
+              desc = match["desc"]
+              if desc != desc.strip():
+                  errors.append("Use one space after the colon and no trailing spaces.")
+              if desc.endswith("."):
+                  errors.append("Don't end the title with a period.")
+          if re.search(r"#\d+", title):
+              errors.append("Put issue numbers in the body (Closes #123), not the title.")
+          if errors:
+              print(f"Title: {title!r}")
+              for error in errors:
+                  print(f"::error::{error}")
+              sys.exit(1)
+          print(f"OK: {title!r}")
+          PY

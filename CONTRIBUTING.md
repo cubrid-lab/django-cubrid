@@ -175,7 +175,11 @@ Keep that installed-wheel guarantee when you change the workflow.
 - Titles follow Conventional Commits, as in the other CUBRID Lab projects:
   `type: description` or `type(scope): description`, where type is one of `feat`,
   `fix`, `docs`, `test`, `perf`, `refactor`, `ci`, `build`, `chore`, `style` or
-  `revert`.
+  `revert`. Add `!` before the colon for a breaking change. Keep issue numbers
+  and a trailing period out of the title. The `PR title` workflow checks this on
+  every pull request.
+- Issues use the forms in `.github/ISSUE_TEMPLATE/`, and new pull requests start
+  from `.github/pull_request_template.md`.
 - Say in the description what you ran locally (offline tests, live smoke, build)
   and what you could not run.
 - CI must pass on the final head commit of the pull request. A result from an
@@ -183,6 +187,15 @@ Keep that installed-wheel guarantee when you change the workflow.
 - Changes to CI workflows, dependencies or `uv.lock`, connection and transaction
   handling, and generated SQL need review by a maintainer other than the author.
   No one approves their own pull request, and required checks are not bypassed.
+
+## Dependency updates
+
+Dependabot (`.github/dependabot.yml`) opens weekly pull requests for GitHub
+Actions and for the uv lock file. Minor and patch updates of development tools
+come grouped in one pull request. Django and pycubrid always get their own pull
+requests, because their versions define what this backend supports; update
+docs/SUPPORT_MATRIX.md and CI together with them. Dependabot pull requests get the
+same review and CI as any other.
 
 ## Support claims
 
