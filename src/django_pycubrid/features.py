@@ -1,4 +1,5 @@
 from django.db.backends.base.features import BaseDatabaseFeatures
+from django.db.utils import InterfaceError
 
 
 class DatabaseFeatures(BaseDatabaseFeatures):
@@ -8,6 +9,8 @@ class DatabaseFeatures(BaseDatabaseFeatures):
     supports_sequence_reset = False
     can_introspect_default = False
     can_introspect_foreign_keys = True
+    # CUBRID stores identifiers in lower case; quoted identifiers are case-insensitive.
+    ignores_table_name_case = True
     # CUBRID creates an index for each foreign key constraint.
     indexes_foreign_keys = True
     # DDL statements take no parameters, so defaults are written as literals.
@@ -20,6 +23,14 @@ class DatabaseFeatures(BaseDatabaseFeatures):
     uses_savepoints = True
     can_release_savepoints = False
     supports_default_keyword_in_insert = False
+    # The cursor adapter takes positional %s parameters only; a mapping of named
+    # parameters raises NotSupportedError.
+    supports_paramstyle_pyformat = False
+    # pycubrid raises InterfaceError ("Cursor is closed") for a closed cursor, as
+    # psycopg does. django-stubs 5.2.9 types this attribute as a DatabaseError subclass.
+    closed_cursor_error_class = InterfaceError  # type: ignore[assignment]
+    # SELECT without FROM can't take a WHERE clause; db_root is CUBRID's one-row table.
+    bare_select_suffix = " FROM db_root"
     # CUBRID 11.4 parses CHECK constraints but doesn't enforce them: a row that violates
     # one is stored. Declaring no support makes Django warn instead of pretending.
     supports_column_check_constraints = False

@@ -104,7 +104,10 @@ its rows. The smoke test creates Django's migration tracking table.
 
 The backend covers single-table models, foreign keys, many-to-many and one-to-one
 relations, common migration operations, introspection and `inspectdb`; some index
-and constraint kinds are not verified yet. [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)
+and constraint kinds are not verified yet. CUBRID only accepts foreign keys
+that reference a primary key, so a `ForeignKey(to_field=...)` that points at another
+unique column gets an index but no database constraint, and the system check
+`cubrid.W001` says so. [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)
 lists what is verified, declared or unsupported, and [ROADMAP.md](ROADMAP.md)
 gives the planned order and the first-release gate.
 

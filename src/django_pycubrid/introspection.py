@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import string
 from collections.abc import Sequence
 from typing import Any, NamedTuple, cast
 
@@ -33,6 +34,18 @@ def _unqualified(name: str) -> str:
     return name.rsplit(".", 1)[-1]
 
 
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def fold_identifier(name: str) -> str:
+    """name as CUBRID stores an identifier: ASCII letters in lower case.
+
+    CUBRID folds only A-Z; other letters keep their case ("ÈABC" is stored as
+    "Èabc"), so str.lower() would look up the wrong name.
+    """
+    return name.translate(_ASCII_LOWER)
+
+
 class DatabaseIntrospection(BaseDatabaseIntrospection):
     # Keys are db_attribute.data_type values.
     data_types_reverse = {
@@ -55,6 +68,11 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         "BLOB": "BinaryField",
         "CLOB": "TextField",
     }
+
+    def identifier_converter(self, name: str) -> str:
+        # CUBRID stores identifiers in lower case, and quoted identifiers are
+        # case-insensitive, so the catalog reports "MixedCase" as "mixedcase".
+        return fold_identifier(name)
 
     def get_field_type(self, data_type: Any, description: Any) -> str:
         if description.is_autofield:
@@ -91,7 +109,7 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
             "SELECT attr_name, data_type, prec, scale, is_nullable, default_value, collation "
             "FROM db_attribute WHERE class_name = %s AND owner_name = CURRENT_USER "
             "AND attr_type = 'INSTANCE' ORDER BY def_order",
-            [table_name],
+            [self.identifier_converter(table_name)],
         )
         description = []
         for name, data_type, precision, scale, nullable, default, collation in cursor.fetchall():
@@ -120,7 +138,7 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         cursor.execute(
             "SELECT attr_name FROM db_serial WHERE class_name = %s AND attr_name IS NOT NULL "
             "AND SUBSTRING_INDEX(unique_name, '.', 1) = LOWER(CURRENT_USER)",
-            [table_name],
+            [self.identifier_converter(table_name)],
         )
         return [{"table": table_name, "column": column} for (column,) in cursor.fetchall()]
 
@@ -144,7 +162,7 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
             "AND k.owner_name = i.owner_name "
             "WHERE i.class_name = %s AND i.owner_name = CURRENT_USER "
             "ORDER BY i.index_name, k.key_order",
-            [table_name],
+            [self.identifier_converter(table_name)],
         )
         foreign_keys = {
             name: (target_table, target_column)
@@ -180,7 +198,7 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         if not tables:
             return []
         # The catalog stores names in lower case; report them as Django gave them.
-        by_lower = {table.lower(): table for table in tables}
+        by_lower = {fold_identifier(table): table for table in tables}
         placeholders = ", ".join(["%s"] * len(by_lower))
         with self.connection.cursor() as cursor:
             cursor.execute(
@@ -188,12 +206,12 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
                 f"AND owner_name = CURRENT_USER AND class_name IN ({placeholders})",
                 list(by_lower),
             )
-            referencing = sorted(name.lower() for (name,) in cursor.fetchall())
+            referencing = sorted(fold_identifier(name) for (name,) in cursor.fetchall())
             keys = [
-                (table, column.lower(), target.lower())
+                (table, fold_identifier(column), fold_identifier(target))
                 for table in referencing
                 for _, column, target, _ in self._foreign_keys(table)
-                if target.lower() in by_lower
+                if fold_identifier(target) in by_lower
             ]
             nullable: set[tuple[str, str]] = set()
             if keys:
@@ -203,7 +221,10 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
                     "AND is_nullable = 'YES'",
                     list(by_lower),
                 )
-                nullable = {(table.lower(), column.lower()) for table, column in cursor.fetchall()}
+                nullable = {
+                    (fold_identifier(table), fold_identifier(column))
+                    for table, column in cursor.fetchall()
+                }
         return [
             (by_lower[table], column, by_lower[target], (table, column) in nullable)
             for table, column, target in keys
@@ -213,6 +234,7 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         """(constraint name, column, referenced table, referenced column) for each key."""
         self.connection.ensure_connection()
         driver = self.connection.connection
+        table_name = self.identifier_converter(table_name)
         packet = driver.get_schema_info(CCISchemaType.IMPORTED_KEYS, table_name)
         rows = driver.fetch_schema_info(packet)
         # PKTABLE_NAME, PKCOLUMN_NAME, FKTABLE_NAME, FKCOLUMN_NAME, KEY_SEQ, UPDATE_RULE,
@@ -220,5 +242,5 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         return [
             (row[7], row[3], _unqualified(row[0]), row[1])
             for row in rows
-            if _unqualified(row[2]) == table_name
+            if self.identifier_converter(_unqualified(row[2])) == table_name
         ]
