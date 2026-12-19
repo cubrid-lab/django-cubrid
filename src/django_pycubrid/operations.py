@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -59,6 +60,23 @@ class DatabaseOperations(BaseDatabaseOperations):
         if value is not None and timezone.is_aware(value):
             return timezone.make_naive(value, self.connection.timezone)
         return value
+
+    def sql_flush(
+        self,
+        style: Any,
+        tables: Sequence[str],
+        *,
+        reset_sequences: bool = False,
+        allow_cascade: bool = False,
+    ) -> list[str]:
+        # Used by the flush command and by TransactionTestCase between tests. Sequence
+        # resets are not supported (DatabaseFeatures.supports_sequence_reset is False),
+        # and relations aren't supported yet, so a plain DELETE per table is enough.
+        return [
+            f"{style.SQL_KEYWORD('DELETE')} {style.SQL_KEYWORD('FROM')} "
+            f"{style.SQL_FIELD(self.quote_name(table))}"
+            for table in tables
+        ]
 
     def get_db_converters(self, expression: Expression) -> list[Any]:
         converters = super().get_db_converters(expression)

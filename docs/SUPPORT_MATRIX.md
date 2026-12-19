@@ -66,7 +66,9 @@ Status values:
 | Accounts | Unmanaged model read through a synonym by a `SELECT`-only account; `UPDATE` denied | Verified | `tests/live_smoke.py` |
 | Introspection | `get_table_list` (`table_names()`) | Verified | `tests/live_smoke.py` |
 | Introspection | Columns, keys, constraints, relations, `inspectdb` | Not supported | #21 |
-| Management | `manage.py test` (test database creation) | Not supported: CUBRID rejects `CREATE DATABASE` | #18 |
+| Management | `manage.py test` with a pre-created, empty `TEST.NAME` database; `--keepdb`; teardown drops only Django's tables | Verified with `TransactionTestCase` | `tests/live_test_runner.py`, `tests/test_creation.py` |
+| Management | `manage.py test --parallel` | Not supported (databases can't be cloned) | — |
+| Management | `flush` command and `TransactionTestCase` table flushing (`DELETE FROM` per table) | Verified | `tests/live_test_runner.py` |
 | Management | `manage.py dbshell` | Not supported | #22 |
 | Upstream | Django's own test suite | Not run | #24 |
 

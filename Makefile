@@ -1,4 +1,4 @@
-.PHONY: help install test test-unittest lint format-check format typecheck build live-smoke
+.PHONY: help install test test-unittest lint format-check format typecheck build live-smoke live-test-runner
 
 # Every target runs through uv and the committed uv.lock; nothing uses the system pip.
 UV ?= uv
@@ -43,3 +43,12 @@ live-smoke: ## Run tests/live_smoke.py against a disposable CUBRID (needs CUBRID
 		echo "ERROR: set CUBRID_PASSWORD for the dba account (use CUBRID_PASSWORD= for an empty password)" >&2; exit 2; \
 	fi
 	$(UV) run --locked python tests/live_smoke.py
+
+live-test-runner: ## Run tests/live_test_runner.py (needs CUBRID_DATABASE, CUBRID_TEST_DATABASE and CUBRID_PASSWORD)
+	@if [ -z "$${CUBRID_DATABASE:-}" ] || [ -z "$${CUBRID_TEST_DATABASE:-}" ]; then \
+		echo "ERROR: set CUBRID_DATABASE and CUBRID_TEST_DATABASE to two empty, disposable CUBRID databases" >&2; exit 2; \
+	fi
+	@if [ -z "$${CUBRID_PASSWORD+set}" ]; then \
+		echo "ERROR: set CUBRID_PASSWORD for the dba account (use CUBRID_PASSWORD= for an empty password)" >&2; exit 2; \
+	fi
+	$(UV) run --locked python tests/live_test_runner.py
