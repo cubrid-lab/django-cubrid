@@ -9,6 +9,8 @@ import os
 from django.db import connection
 from django.test import TestCase, TransactionTestCase
 
+from django_pycubrid.creation import TEST_MARKER_TABLE
+
 from .models import Book, Category, Item, Writer
 
 
@@ -21,6 +23,9 @@ class TestDatabaseTests(TransactionTestCase):
     def test_tables_are_flushed_between_tests(self):
         self.assertEqual(Item.objects.count(), 0)
         Item.objects.create(name="also created in a test", count=2)
+
+    def test_the_test_database_is_marked(self):
+        self.assertIn(TEST_MARKER_TABLE, connection.introspection.table_names())
 
 
 class RelatedRowsFlushTests(TransactionTestCase):

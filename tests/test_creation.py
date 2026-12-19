@@ -18,7 +18,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db.utils import ConnectionHandler
 
 from django_pycubrid.base import DatabaseWrapper
-from django_pycubrid.creation import DatabaseCreation
+from django_pycubrid.creation import TEST_MARKER_TABLE, DatabaseCreation
 
 ALIAS = "creation"
 
@@ -31,6 +31,18 @@ def make_wrapper(**database):
         }
     )
     return DatabaseWrapper(databases[ALIAS], alias=ALIAS)
+
+
+def executed(cursor):
+    return [call.args[0] for call in cursor.execute.call_args_list]
+
+
+def changes(cursor):
+    """Statements other than catalog reads."""
+    return [sql for sql in executed(cursor) if not sql.lstrip().upper().startswith("SELECT")]
+
+
+CREATE_MARKER = f'CREATE TABLE "{TEST_MARKER_TABLE}" (created_at DATETIME)'
 
 
 def fake_driver(*table_lists):
@@ -71,30 +83,53 @@ class TestDatabaseNameTests(TestCase):
 
 
 class CreateTests(TestCase):
-    def test_empty_test_database_is_used(self):
+    def create(self, tables, keepdb=False):
         wrapper = make_wrapper(TEST={"NAME": "app_test"})
-        driver, cursor = fake_driver([])
+        driver, cursor = fake_driver(tables)
         with patch.object(pycubrid, "connect", return_value=driver) as connect:
-            name = wrapper.creation._create_test_db(verbosity=0, autoclobber=False)
+            name = wrapper.creation._create_test_db(verbosity=0, autoclobber=False, keepdb=keepdb)
         self.assertEqual(name, "app_test")
         self.assertEqual(connect.call_args.kwargs["database"], "app_test")
         driver.close.assert_called_once_with()
-        executed = [call.args[0] for call in cursor.execute.call_args_list]
-        self.assertFalse(any("DROP" in sql or "CREATE" in sql for sql in executed), executed)
+        return wrapper, cursor
+
+    def test_empty_test_database_is_used_and_marked(self):
+        wrapper, cursor = self.create([])
+        self.assertEqual(changes(cursor), [CREATE_MARKER])
+        self.assertEqual(wrapper.creation._prepared_test_db, "app_test")
+
+    def test_database_with_only_the_marker_is_used_as_is(self):
+        _, cursor = self.create([TEST_MARKER_TABLE])
+        self.assertEqual(changes(cursor), [])
 
     def test_non_empty_test_database_is_refused(self):
         wrapper = make_wrapper(TEST={"NAME": "app_test"})
-        driver, _ = fake_driver(["orders"])
+        driver, cursor = fake_driver(["orders", TEST_MARKER_TABLE])
         with patch.object(pycubrid, "connect", return_value=driver):
             with self.assertRaisesRegex(ImproperlyConfigured, "not empty.*--keepdb"):
                 wrapper.creation._create_test_db(verbosity=0, autoclobber=True)
+        self.assertEqual(changes(cursor), [])
+        self.assertIsNone(wrapper.creation._prepared_test_db)
 
-    def test_keepdb_reuses_a_non_empty_test_database(self):
+    def test_keepdb_reuses_a_marked_test_database(self):
+        _, cursor = self.create(["orders", TEST_MARKER_TABLE.upper()], keepdb=True)
+        self.assertEqual(changes(cursor), [])
+
+    def test_keepdb_marks_an_empty_test_database(self):
+        _, cursor = self.create([], keepdb=True)
+        self.assertEqual(changes(cursor), [CREATE_MARKER])
+
+    def test_keepdb_refuses_a_non_empty_database_without_the_marker(self):
         wrapper = make_wrapper(TEST={"NAME": "app_test"})
-        driver, _ = fake_driver(["orders"])
+        driver, cursor = fake_driver(["orders", "customers"])
         with patch.object(pycubrid, "connect", return_value=driver):
-            name = wrapper.creation._create_test_db(verbosity=0, autoclobber=False, keepdb=True)
-        self.assertEqual(name, "app_test")
+            with self.assertRaisesRegex(
+                ImproperlyConfigured, f"Refusing to reuse 'app_test'.*no {TEST_MARKER_TABLE}"
+            ):
+                wrapper.creation._create_test_db(verbosity=0, autoclobber=False, keepdb=True)
+        self.assertEqual(changes(cursor), [])
+        self.assertIsNone(wrapper.creation._prepared_test_db)
+        driver.close.assert_called_once_with()
 
     def test_missing_test_database_explains_createdb(self):
         wrapper = make_wrapper(TEST={"NAME": "app_test"})
@@ -118,15 +153,29 @@ class DestroyTests(TestCase):
         wrapper.settings_dict["NAME"] = "app_test"
         return wrapper
 
-    def test_only_tables_django_created_are_dropped(self):
+    def test_only_tables_django_created_are_dropped_and_the_marker_kept(self):
         wrapper = self.prepared_wrapper()
-        driver, cursor = fake_driver(["django_migrations", "kept_by_user"], ["kept_by_user"])
+        tables = ["django_migrations", "kept_by_user", TEST_MARKER_TABLE]
+        driver, cursor = fake_driver(tables, ["kept_by_user", TEST_MARKER_TABLE])
         with patch.object(pycubrid, "connect", return_value=driver):
             wrapper.creation._destroy_test_db("app_test", verbosity=0)
-        executed = [call.args[0] for call in cursor.execute.call_args_list]
-        drops = [sql for sql in executed if sql.startswith("DROP")]
-        self.assertEqual(drops, ['DROP TABLE IF EXISTS "django_migrations" CASCADE CONSTRAINTS'])
+        self.assertEqual(
+            changes(cursor), ['DROP TABLE IF EXISTS "django_migrations" CASCADE CONSTRAINTS']
+        )
         self.assertIsNone(wrapper.connection)
+
+    def test_marker_is_dropped_with_the_last_table(self):
+        wrapper = self.prepared_wrapper()
+        driver, cursor = fake_driver(["django_migrations", TEST_MARKER_TABLE], [])
+        with patch.object(pycubrid, "connect", return_value=driver):
+            wrapper.creation._destroy_test_db("app_test", verbosity=0)
+        self.assertEqual(
+            changes(cursor),
+            [
+                f'DROP TABLE IF EXISTS "django_migrations", "{TEST_MARKER_TABLE}" '
+                "CASCADE CONSTRAINTS"
+            ],
+        )
 
     def test_refuses_a_database_that_was_not_prepared(self):
         # destroy_test_db() passes the connection's current NAME, so a call made before
