@@ -26,6 +26,9 @@ test = [
 ]
 dev = [
     "ruff==0.17.7",
+    # mypy matches pycubrid's pin; django-stubs follows the supported Django series.
+    "mypy==2.4.1",
+    "django-stubs==5.2.9",
     {include-group = "test"},
 ]
 
@@ -35,6 +38,13 @@ dev = [
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 addopts = ["--strict-markers", "--strict-config", "-ra"]
+
+[tool.mypy]
+# Scope: the backend package only (see CONTRIBUTING.md, "Type checking").
+files = ["src/django_pycubrid"]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
 
 [tool.ruff]
 line-length = 100

@@ -1,4 +1,4 @@
-.PHONY: help install test test-unittest lint format-check format build live-smoke
+.PHONY: help install test test-unittest lint format-check format typecheck build live-smoke
 
 # Every target runs through uv and the committed uv.lock; nothing uses the system pip.
 UV ?= uv
@@ -25,6 +25,9 @@ format-check: ## Check Ruff formatting of src and tests (never modifies files)
 format: ## Apply Ruff lint fixes and formatting to src and tests
 	$(UV) run --locked ruff check --fix src tests
 	$(UV) run --locked ruff format src tests
+
+typecheck: ## Type-check the backend package with mypy (scope set in pyproject.toml)
+	$(UV) run --locked mypy
 
 build: ## Build the wheel and sdist into dist/
 	$(UV) build

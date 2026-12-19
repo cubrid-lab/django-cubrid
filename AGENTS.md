@@ -36,6 +36,7 @@ make test          # offline unit tests (pytest)
 make test-unittest # the same tests with unittest
 make lint          # ruff check src tests
 make format-check  # ruff format --check src tests
+make typecheck     # mypy, strict, on src/django_pycubrid
 make build         # uv build
 make live-smoke CUBRID_DATABASE=django_smoke CUBRID_PASSWORD=
 ```
@@ -49,7 +50,8 @@ for a throwaway container.
   maintainer-owned; don't open pull requests for them unless a maintainer asked.
 - Keep each change inside its issue's scope. Don't change dependency bounds, support
   ranges, the module name or CI gates as a side effect.
-- Run `make lint`, `make format-check` and the offline tests before every push. Run the live smoke test only against an
+- Run `make lint`, `make format-check`, `make typecheck` and the offline tests before
+  every push. Annotate new backend code; don't add blanket mypy ignores. Run the live smoke test only against an
   empty, disposable database, and report plainly in the pull request whether you
   ran it.
 - Never commit credentials or point a test at a shared database.

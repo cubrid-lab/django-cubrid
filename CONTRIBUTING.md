@@ -37,6 +37,7 @@ The Makefile wraps the common commands, all through uv and the lock:
 | `make lint` | `ruff check src tests` (never modifies files) |
 | `make format-check` | `ruff format --check src tests` (never modifies files) |
 | `make format` | Applies Ruff fixes and formatting |
+| `make typecheck` | mypy on `src/django_pycubrid` |
 | `make build` | `uv build`, wheel and sdist into `dist/` |
 | `make live-smoke` | The live smoke test; requires `CUBRID_DATABASE` and `CUBRID_PASSWORD` |
 | `make help` | Lists the targets |
@@ -57,6 +58,32 @@ sqlalchemy-cubrid.
 uv run --locked ruff check src tests
 uv run --locked ruff format --check src tests
 ```
+
+## Type checking
+
+mypy 2.4.1 (the version pycubrid pins) and django-stubs 5.2.9 (the stubs for the
+Django 5.2 series) are in the `dev` group. `[tool.mypy]` in `pyproject.toml` checks
+`src/django_pycubrid` in strict mode for Python 3.11; tests are not type-checked.
+
+```sh
+uv run --locked mypy    # or: make typecheck
+```
+
+- pycubrid ships inline types (`py.typed`), so the cursor and connection adapters are
+  checked against the real driver signatures.
+- The django-stubs mypy plugin is not enabled: it needs a Django settings module,
+  and django-stubs 5.2.9 lists mypy below 1.20 as its tested range. The stubs alone
+  type-check cleanly with mypy 2.4.1.
+- Two overrides in `operations.py` carry `# type: ignore[override]`, each with a
+  comment: django-stubs declares `no_limit_value` and `adapt_datetimefield_value` as
+  returning `str | None`, while Django passes this backend's integer and `datetime`
+  values to the driver unchanged.
+- `BaseDatabaseWrapper.connection` is `Any` in the stubs, so values read from the
+  driver connection are annotated where they are returned.
+- Every module uses `from __future__ import annotations`, because annotations such
+  as `Field[Any, Any]` are not valid at runtime.
+
+There is no blanket `ignore_missing_imports` or `disallow_untyped_*` exception.
 
 ## Tests
 
@@ -101,7 +128,7 @@ docker rm -f django-cubrid-smoke
 ## Continuous integration
 
 `.github/workflows/ci.yml` checks that `uv.lock` is current, runs the Ruff lint
-and format checks, builds the wheel and sdist with `uv build`, and installs the
+and format checks and mypy, builds the wheel and sdist with `uv build`, and installs the
 **built wheel** with the locked runtime dependencies and the `test` group into a
 separate environment. It confirms that the module is imported from that
 installation rather than from `src/`, checks that pytest and unittest collect the
