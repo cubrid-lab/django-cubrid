@@ -41,6 +41,7 @@ The Makefile wraps the common commands, all through uv and the lock:
 | `make build` | `uv build`, wheel and sdist into `dist/` |
 | `make live-smoke` | The live smoke test; requires `CUBRID_DATABASE` and `CUBRID_PASSWORD` |
 | `make live-test-runner` | The live test-runner check; also requires `CUBRID_TEST_DATABASE` |
+| `make upstream-tests` | Django's own test modules; also requires `CUBRID_OTHER_TEST_DATABASE` |
 | `make help` | Lists the targets |
 
 When you change dependencies in `pyproject.toml`, run `uv lock` and commit the
@@ -120,6 +121,22 @@ atomic rollback and a read-only account check against a real CUBRID server.
 (`CUBRID_TEST_DATABASE`). It checks a normal run, two `--keepdb` runs, the refusal of
 a non-empty test database, and that the main database is untouched. Run it before
 the live smoke test, which needs an empty main database.
+
+**Django's own test suite** runs in a separate CI job for the modules listed in
+`tests/upstream/modules.txt`. `tests/upstream/run_upstream.py` makes a sparse checkout
+of django/django at the installed Django version (in `.django-tests/`, ignored by git)
+and runs `tests/runtests.py` with `tests/upstream/cubrid_settings.py`. It needs two
+more pre-created test databases, for Django's `default` and `other` aliases:
+
+```sh
+make upstream-tests CUBRID_DATABASE=django_smoke CUBRID_TEST_DATABASE=django_test \
+  CUBRID_OTHER_TEST_DATABASE=django_other CUBRID_PASSWORD=
+```
+
+Tests that fail for a known reason are listed, with the reason, in
+`DatabaseFeatures.django_test_expected_failures` and `django_test_skips`. A listed
+test that starts passing fails the run, so remove it from the list in the same pull
+request that fixes it.
 
 A throwaway container with the same image CI uses:
 

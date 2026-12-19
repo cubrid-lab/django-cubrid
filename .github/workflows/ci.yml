@@ -181,3 +181,69 @@ jobs:
       - name: Stop the disposable database
         if: always()
         run: docker rm -f django-cubrid-ci || true
+
+  upstream:
+    # Focused groups of Django's own test suite (tests/upstream/modules.txt) against the
+    # installed wheel. Known failures are listed in DatabaseFeatures, so the job fails
+    # on a regression and on a listed test that starts passing.
+    name: Django test suite subset
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CUBRID_HOST: 127.0.0.1
+      CUBRID_PORT: "33000"
+      CUBRID_DATABASE: django_smoke
+      CUBRID_TEST_DATABASE: django_test
+      CUBRID_OTHER_TEST_DATABASE: django_other
+      CUBRID_USER: dba
+      CUBRID_PASSWORD: ""
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.17"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+      - name: Build and install the wheel into a clean environment
+        run: |
+          uv lock --check
+          uv build
+          uv venv "$RUNNER_TEMP/wheel-env"
+          uv export --locked --no-default-groups --no-emit-project \
+            --format requirements-txt --output-file "$RUNNER_TEMP/requirements.txt"
+          uv pip install --python "$RUNNER_TEMP/wheel-env/bin/python" \
+            --require-hashes -r "$RUNNER_TEMP/requirements.txt"
+          uv pip install --python "$RUNNER_TEMP/wheel-env/bin/python" --no-deps dist/*.whl
+          echo "TEST_PYTHON=$RUNNER_TEMP/wheel-env/bin/python" >> "$GITHUB_ENV"
+      - name: Start CUBRID 11.4.7
+        run: |
+          docker run --detach --name django-cubrid-upstream \
+            --publish 127.0.0.1:33000:33000 --env CUBRID_DB=$CUBRID_DATABASE \
+            cubrid/cubrid:11.4@sha256:a8c8792f8092cb4ddf200cf0ab1bb6caac164194d9aec9d6ff2a828c3ec1b604
+      - name: Wait for the database
+        run: |
+          for attempt in $(seq 60); do
+            "$TEST_PYTHON" -c "import os, pycubrid; pycubrid.connect(host='127.0.0.1', port=33000, database=os.environ['CUBRID_DATABASE'], user='dba', password='', connect_timeout=2).close()" && exit 0
+            sleep 2
+          done
+          exit 1
+      - name: Create the test databases for both aliases
+        run: |
+          for db in "$CUBRID_TEST_DATABASE" "$CUBRID_OTHER_TEST_DATABASE"; do
+            docker exec django-cubrid-upstream su - cubrid -c \
+              "mkdir -p \$CUBRID_DATABASES/$db && cd \$CUBRID_DATABASES/$db && cubrid createdb --db-volume-size=64M --log-volume-size=64M $db en_US.utf8 && cubrid server start $db"
+          done
+      - name: Run the Django test modules
+        run: '"$TEST_PYTHON" tests/upstream/run_upstream.py'
+      - name: Show CUBRID logs on failure
+        if: failure()
+        run: docker logs django-cubrid-upstream
+      - name: Stop the disposable database
+        if: always()
+        run: docker rm -f django-cubrid-upstream || true

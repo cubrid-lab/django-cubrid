@@ -53,6 +53,9 @@ Status values:
 | Fields | `FileField` (`VARCHAR(max_length)`) | Declared | `tests/test_fields.py` (column type only) |
 | Fields | Positive fields reject negative values in the database | Not supported: CUBRID accepts `CHECK` constraints but doesn't enforce them, so the backend declares no check-constraint support; `full_clean()` still rejects negatives | `check_field_types` |
 | Fields | Duration arithmetic in queries (`F('a') + timedelta(...)`) | Not verified | — |
+| Queries | `bulk_create(ignore_conflicts=True)` | Not supported (`supports_ignore_conflicts = False`); many-to-many `add()` skips existing rows instead | — |
+| Queries | `Exists()` in `annotate()` or `values()` (wrapped in `CASE WHEN`) | Verified by the upstream subset | `lookup`, `aggregation` modules |
+| Queries | `Exists()` compared with `=` (`filter(Exact(Exists(...), True))`) | Not supported | upstream expected failures |
 | Fields | `AutoField`, `SmallAutoField` | Declared | `DatabaseWrapper.data_types` | `DatabaseWrapper.data_types`; round-trip tests in #20 |
 | Fields | `JSONField` | Not supported (`supports_json_field = False`) | — |
 | Queries | `create`, `get`, `filter(pk=…)`, `update`, `delete`, `exists` | Verified | `tests/live_smoke.py` |
@@ -81,7 +84,9 @@ Status values:
 | Management | Flushing tables that form a cycle of `NOT NULL` foreign keys | Not supported (CUBRID can't defer foreign key checks) | — |
 | Management | `manage.py dbshell` runs `csql -C -u USER NAME@HOST [parameters]`; the password is never passed on the command line, and csql asks for it on a terminal | Verified against csql 11.4.7 | `DbshellTests`; manual run recorded in the pull request |
 | Management | `dbshell` with a non-default server port | Not supported: csql connects through the CUBRID master process (`cubrid_port_id`), not the broker `PORT` | — |
-| Upstream | Django's own test suite | Not run | #24 |
+| Upstream | Django 5.2.20 test modules `basic`, `lookup`, `transactions`, `null_queries`, `dates`, `datetimes`, `ordering`, `get_or_create`, `aggregation`, `introspection` | 531 tests: pass, except 16 listed expected failures (`DatabaseFeatures.django_test_expected_failures`, with reasons); 21 tests skip themselves on feature flags | CI job "Django test suite subset", `tests/upstream/` |
+| Upstream | Modules `backends`, `update` and others | Not run: they stop during table setup (mixed-case table names, a foreign key to a non-primary-key `to_field`) | — |
+| Relations | `ForeignKey(to_field=...)` pointing at a unique column that isn't the primary key | Not supported by CUBRID: a foreign key must reference the primary key | Django's `update` test models |
 
 ## Keeping this page accurate
 
