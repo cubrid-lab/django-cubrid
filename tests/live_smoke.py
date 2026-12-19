@@ -91,6 +91,35 @@ def check_lookups(Item):
     Item.objects.all().delete()
 
 
+def check_exists_comparisons(Item):
+    """Exists() compared with a boolean, another Exists() or a lookup in filter()."""
+    from django.db.models import Exists, F, OuterRef
+    from django.db.models.lookups import Exact, GreaterThan, LessThan
+
+    Item.objects.bulk_create(
+        Item(name=name, count=count) for name, count in [("a", 1), ("b", 2), ("c", 3)]
+    )
+    has_bigger = Exists(Item.objects.filter(count__gt=OuterRef("count")))
+    has_smaller = Exists(Item.objects.filter(count__lt=OuterRef("count")))
+
+    def names(queryset):
+        return set(queryset.values_list("name", flat=True))
+
+    expected = [
+        (Item.objects.filter(Exact(has_bigger, True)), {"a", "b"}),
+        (Item.objects.filter(Exact(has_bigger, False)), {"c"}),
+        (Item.objects.exclude(Exact(has_bigger, True)), {"c"}),
+        (Item.objects.filter(Exact(has_bigger, has_smaller)), {"b"}),
+        (Item.objects.annotate(top=has_bigger).filter(top=Exact(F("count"), 3)), set()),
+        (Item.objects.annotate(low=has_smaller).filter(low=LessThan(F("count"), 3)), {"b"}),
+        (Item.objects.filter(Exact(has_smaller, GreaterThan(F("count"), 2))), {"a", "c"}),
+    ]
+    for queryset, names_expected in expected:
+        found = names(queryset)
+        assert found == names_expected, (str(queryset.query), found, names_expected)
+    Item.objects.all().delete()
+
+
 def check_dates(Event):
     """Date and time extraction, truncation and time zone conversion."""
     from datetime import date, datetime, time
@@ -535,6 +564,7 @@ def main():
 
         check_savepoints(Item)
         check_lookups(Item)
+        check_exists_comparisons(Item)
         check_dates(Event)
         check_field_types(Typed)
         check_schema(Writer, Book)

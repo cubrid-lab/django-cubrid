@@ -13,7 +13,8 @@ if not settings.configured:
     django.setup()
 
 from django.db import connections, models
-from django.db.models import CharField, Value
+from django.db.models import CharField, Exists, F, OuterRef, Value
+from django.db.models.lookups import Exact, LessThan
 
 
 class Entry(models.Model):
@@ -93,3 +94,36 @@ class ExpressionLookupTests(TestCase):
         for lookup in wrapper.pattern_ops:
             with self.subTest(lookup=lookup):
                 self.assertIn(lookup, wrapper.operators)
+
+
+class ExistsComparisonTests(TestCase):
+    """EXISTS(...) and other conditions are wrapped in CASE WHEN before a comparison."""
+
+    def test_exists_compared_with_exists(self):
+        exists = Exists(Entry.objects.filter(pk=OuterRef("pk")))
+        sql, params = where_sql(Entry.objects.filter(Exact(exists, exists)))
+        self.assertEqual(sql.count("CASE WHEN EXISTS("), 2, sql)
+        self.assertRegex(sql, r"^CASE WHEN EXISTS\(.*\) THEN %s ELSE %s END = \(CASE WHEN ")
+        self.assertEqual(params, [1, True, False, 1, True, False])
+
+    def test_exists_compared_with_a_lookup(self):
+        exists = Exists(Entry.objects.filter(pk=OuterRef("pk")))
+        queryset = Entry.objects.filter(Exact(exists, LessThan(F("count"), 3)))
+        sql, params = where_sql(queryset)
+        self.assertTrue(sql.startswith("CASE WHEN EXISTS("), sql)
+        self.assertTrue(
+            sql.endswith('= (CASE WHEN "lookup_sql_entry"."count" < %s THEN %s ELSE %s END)'),
+            sql,
+        )
+        self.assertEqual(params, [1, True, False, 3, True, False])
+
+    def test_exists_compared_with_a_boolean_stays_a_condition(self):
+        exists = Exists(Entry.objects.filter(pk=OuterRef("pk")))
+        sql, _ = where_sql(Entry.objects.filter(Exact(exists, True)))
+        self.assertTrue(sql.startswith("EXISTS("), sql)
+        sql, _ = where_sql(Entry.objects.filter(Exact(exists, False)))
+        self.assertTrue(sql.startswith("NOT EXISTS("), sql)
+
+    def test_plain_lookups_are_not_wrapped(self):
+        sql, params = where_sql(Entry.objects.filter(count__lt=F("count")))
+        self.assertEqual(sql, '"lookup_sql_entry"."count" < ("lookup_sql_entry"."count")')

@@ -34,7 +34,8 @@ class DatabaseFeatures(BaseDatabaseFeatures):
     # would raise; with this off, many-to-many add() skips rows that already exist.
     supports_ignore_conflicts = False
     # EXISTS(...) can't be selected or compared as a value, so Django wraps it in
-    # CASE WHEN, as it does for Oracle.
+    # CASE WHEN, as it does for Oracle; operations.lookup_as_cubrid does the same for
+    # conditions compared in a lookup.
     supports_boolean_expr_in_select_clause = False
     # DurationField is stored as BIGINT microseconds.
     introspected_field_types = {
@@ -51,10 +52,6 @@ class DatabaseFeatures(BaseDatabaseFeatures):
         "basic.tests.ModelTest.test_microsecond_precision",
         "basic.tests.ModelRefreshTests.test_refresh_unsaved",
         "basic.tests.ModelRefreshTests.test_refresh_with_related",
-        # EXISTS(...) compared with = is rejected ("' exists ' operator is not defined
-        # on type integer").
-        "lookup.tests.LookupTests.test_exact_exists",
-        "lookup.tests.LookupQueryingTests.test_filter_exists_lhs",
         # CUBRID's REGEXP has no backreferences.
         "lookup.tests.LookupTests.test_regex_backreferencing",
         # ORDER BY a cast constant is rejected ("invalid use of cast").
