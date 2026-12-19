@@ -266,11 +266,19 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
                 list(by_lower),
             )
             referencing = sorted(fold_identifier(name) for (name,) in cursor.fetchall())
+            owner: str | None = None
+            if referencing:
+                cursor.execute("SELECT LOWER(CURRENT_USER)")
+                (owner,) = cursor.fetchone()
+            # Only keys into the connected user's own tables order the deletes: a key
+            # into another owner's same-named table is no dependency between the
+            # flushed tables, and a false edge could close a cycle of NOT NULL keys.
             keys = [
-                (table, fold_identifier(column), fold_identifier(target))
+                (table, fold_identifier(column), fold_identifier(_unqualified(target)))
                 for table in referencing
-                for _, column, target, _ in self._foreign_keys(table)
-                if fold_identifier(target) in by_lower
+                for column, target in self._foreign_key_targets(table)
+                if _owner(target) in (None, owner)
+                and fold_identifier(_unqualified(target)) in by_lower
             ]
             nullable: set[tuple[str, str]] = set()
             if keys:
@@ -291,6 +299,17 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
 
     def _foreign_keys(self, table_name: str) -> list[tuple[str, str, str, str]]:
         """(constraint name, column, referenced table, referenced column) for each key."""
+        return [
+            (row[7], row[3], _unqualified(row[0]), row[1])
+            for row in self._imported_key_rows(table_name)
+        ]
+
+    def _foreign_key_targets(self, table_name: str) -> list[tuple[str, str]]:
+        """(column, referenced table, owner-qualified when known) for each key column."""
+        return [(row[3], row[0]) for row in self._imported_key_rows(table_name)]
+
+    def _imported_key_rows(self, table_name: str) -> list[tuple[Any, ...]]:
+        """The driver's IMPORTED_KEYS rows of table_name's keys, in key order."""
         driver = self._driver()
         table_name = self.identifier_converter(table_name)
         packet = driver.get_schema_info(CCISchemaType.IMPORTED_KEYS, table_name)
@@ -298,8 +317,7 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         # PKTABLE_NAME, PKCOLUMN_NAME, FKTABLE_NAME, FKCOLUMN_NAME, KEY_SEQ, UPDATE_RULE,
         # DELETE_RULE, FK_NAME, PK_NAME. Ordered by key name, then by KEY_SEQ, so the
         # columns of a multi-column key come in key order.
-        rows = sorted(
+        return sorted(
             (row for row in rows if self.identifier_converter(_unqualified(row[2])) == table_name),
             key=lambda row: (row[7], int(row[4])),
         )
-        return [(row[7], row[3], _unqualified(row[0]), row[1]) for row in rows]
