@@ -230,7 +230,9 @@ def flush_order(
     reference each other in a cycle. A cycle of NOT NULL keys can't be flushed with
     plain DELETE statements; those tables come last, by name.
     """
-    to_clear = {(table, column) for table, column, target, nullable in keys if table == target}
+    to_clear = {
+        (table, column) for table, column, target, nullable in keys if table == target and nullable
+    }
     edges = [(table, column, target, nullable) for table, column, target, nullable in keys]
     order: list[str] = []
     remaining = set(tables)

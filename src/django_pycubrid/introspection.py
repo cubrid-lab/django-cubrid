@@ -179,19 +179,21 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         """(table, column, referenced table, column is nullable) for keys among tables."""
         if not tables:
             return []
-        placeholders = ", ".join(["%s"] * len(tables))
+        # The catalog stores names in lower case; report them as Django gave them.
+        by_lower = {table.lower(): table for table in tables}
+        placeholders = ", ".join(["%s"] * len(by_lower))
         with self.connection.cursor() as cursor:
             cursor.execute(
                 "SELECT DISTINCT class_name FROM db_index WHERE is_foreign_key = 'YES' "
                 f"AND owner_name = CURRENT_USER AND class_name IN ({placeholders})",
-                list(tables),
+                list(by_lower),
             )
-            referencing = sorted(name for (name,) in cursor.fetchall())
+            referencing = sorted(name.lower() for (name,) in cursor.fetchall())
             keys = [
-                (table, column, target)
+                (table, column.lower(), target.lower())
                 for table in referencing
                 for _, column, target, _ in self._foreign_keys(table)
-                if target in tables
+                if target.lower() in by_lower
             ]
             nullable: set[tuple[str, str]] = set()
             if keys:
@@ -199,11 +201,12 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
                     "SELECT class_name, attr_name FROM db_attribute "
                     f"WHERE owner_name = CURRENT_USER AND class_name IN ({placeholders}) "
                     "AND is_nullable = 'YES'",
-                    list(tables),
+                    list(by_lower),
                 )
-                nullable = {(table, column) for table, column in cursor.fetchall()}
+                nullable = {(table.lower(), column.lower()) for table, column in cursor.fetchall()}
         return [
-            (table, column, target, (table, column) in nullable) for table, column, target in keys
+            (by_lower[table], column, by_lower[target], (table, column) in nullable)
+            for table, column, target in keys
         ]
 
     def _foreign_keys(self, table_name: str) -> list[tuple[str, str, str, str]]:

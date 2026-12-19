@@ -436,6 +436,23 @@ def check_flush(Writer, Book, Category):
     for model in (Writer, Book, Category):
         assert not model.objects.exists(), (model, statements)
 
+    # Mixed-case table names, as a db_table may give them, and a NOT NULL self key.
+    with connection.cursor() as cursor:
+        cursor.execute('CREATE TABLE "AaParent" (id INT PRIMARY KEY)')
+        cursor.execute(
+            'CREATE TABLE "ZzChild" (id INT PRIMARY KEY, parent_id INT NOT NULL '
+            'REFERENCES "AaParent" (id), self_id INT NOT NULL REFERENCES "ZzChild" (id))'
+        )
+        try:
+            cursor.execute('INSERT INTO "AaParent" VALUES (1)')
+            cursor.execute('INSERT INTO "ZzChild" VALUES (1, 1, 1)')
+            statements = connection.ops.sql_flush(no_style(), ["AaParent", "ZzChild"])
+            connection.ops.execute_sql_flush(statements)
+            cursor.execute('SELECT COUNT(*) FROM "AaParent"')
+            assert cursor.fetchone() == (0,), statements
+        finally:
+            cursor.execute('DROP TABLE IF EXISTS "ZzChild", "AaParent"')
+
 
 def check_owner_isolation(Writer):
     """Introspection as DBA ignores another user's table with the same name."""

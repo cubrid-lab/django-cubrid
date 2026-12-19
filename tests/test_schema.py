@@ -125,6 +125,11 @@ class FlushOrderTests(TestCase):
             flush_order(["category"], keys), (["category"], [("category", "parent_id")])
         )
 
+    def test_not_null_self_reference_is_not_cleared(self):
+        # CUBRID rejects SET col = NULL on a NOT NULL column even for an empty table.
+        keys = [("node", "parent_id", "node", False)]
+        self.assertEqual(flush_order(["node"], keys), (["node"], []))
+
     def test_cycle_is_broken_at_its_nullable_key(self):
         keys = [
             ("a", "b_id", "b", True),
