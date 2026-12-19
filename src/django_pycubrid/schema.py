@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any
 
 from django.core.exceptions import FieldDoesNotExist
@@ -153,7 +153,7 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
         if gains_constraint and self._field_should_be_indexed(model, old_field):
             # The constraint brings its own index, as when the table is created.
             meta_index_names = {index.name for index in model._meta.indexes}
-            for index_name in self._constraint_names(  # type: ignore[attr-defined]
+            for index_name in self._constraint_names(
                 model,
                 [old_field.column],
                 index=True,
@@ -190,6 +190,30 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
             # Django adds an index only when db_index or unique changed; dropping the
             # constraint dropped the index that came with it.
             self.execute(self._create_index_sql(model, fields=[new_field]))  # type: ignore[attr-defined]
+
+    def _constraint_names(
+        self,
+        model: type[Model],
+        column_names: Sequence[str] | None = None,
+        unique: bool | None = None,
+        primary_key: bool | None = None,
+        index: bool | None = None,
+        foreign_key: bool | None = None,
+        check: bool | None = None,
+        type_: str | None = None,
+        exclude: Collection[str] | None = None,
+    ) -> list[str]:
+        # Django excludes names as written (Meta.indexes and Meta.constraints names when
+        # it looks for the index of db_index=True, for example), but CUBRID reports them
+        # with ASCII letters in lower case: "Book_Title_Idx" reads back as
+        # "book_title_idx". Compare them as CUBRID stores them.
+        names: list[str] = super()._constraint_names(  # type: ignore[misc]
+            model, column_names, unique, primary_key, index, foreign_key, check, type_
+        )
+        if not exclude:
+            return names
+        excluded = {fold_identifier(name) for name in exclude}
+        return [name for name in names if fold_identifier(name) not in excluded]
 
     def quote_value(self, value: Any) -> str:
         if value is None:

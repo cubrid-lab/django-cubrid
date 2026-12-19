@@ -1027,6 +1027,29 @@ def check_non_pk_foreign_key():
     assert not {City._meta.db_table, Country._meta.db_table} & set(tables), tables
 
 
+def check_mixed_case_meta_index():
+    """Removing db_index keeps an explicit mixed-case Meta.indexes index on the column."""
+    from smoke_meta_index.models import Book
+
+    def title_indexes():
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(cursor, Book._meta.db_table)
+        return {
+            name: c["orders"]
+            for name, c in constraints.items()
+            if c["index"] and c["columns"] == ["title"]
+        }
+
+    call_command("migrate", "smoke_meta_index", "0001", interactive=False)
+    indexes = title_indexes()
+    assert indexes.get("book_title_idx") == ["DESC"] and len(indexes) == 2, indexes
+    call_command("migrate", "smoke_meta_index", interactive=False)
+    indexes = title_indexes()
+    assert indexes == {"book_title_idx": ["DESC"]}, indexes
+    call_command("migrate", "smoke_meta_index", "zero", interactive=False)
+    assert Book._meta.db_table not in connection.introspection.table_names()
+
+
 def check_case_only_renames():
     """Case-only table and column renames keep the deferred index and key in step."""
     from smoke_case_rename.models import Rack, Slot
@@ -1067,6 +1090,7 @@ def main():
             "smoke_relations",
             "smoke_case",
             "smoke_tofield",
+            "smoke_meta_index",
             "smoke_case_rename",
         ],
         DEFAULT_AUTO_FIELD="django.db.models.BigAutoField",
@@ -1134,6 +1158,7 @@ def main():
         check_iexact_expressions(Writer)
         check_mixed_case_identifiers()
         check_non_pk_foreign_key()
+        check_mixed_case_meta_index()
         check_case_only_renames()
 
         with connection.cursor() as cursor:
