@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime, time
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
 
 from django.conf import settings
@@ -38,6 +40,45 @@ _DATETIME_FORMATS = {
     "minute": "%Y-%m-%d %H:%i:00",
     "second": "%Y-%m-%d %H:%i:%s",
 }
+# Django's SQL placeholders, before base.convert_placeholders turns them into "?".
+_PARAMETER_TOKEN = re.compile(r"%%|%s")
+
+
+def sql_literal(value: Any) -> str:
+    """Render a query parameter as a CUBRID literal, for display only.
+
+    pycubrid binds parameters by writing them into the SQL text on the client; these
+    literals follow the same forms. Strings double their quotes: with CUBRID's default
+    ``no_backslash_escapes=yes`` a backslash is an ordinary character in a literal.
+    DATETIME keeps milliseconds and TIME whole seconds, as the server stores them.
+    """
+    if value is None:
+        return "NULL"
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, (int, float)):
+        return repr(value) if isinstance(value, float) else str(int(value))
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return "X'" + bytes(value).hex() + "'"
+    if isinstance(value, datetime):
+        text = (
+            f"{value.year:04d}-{value.month:02d}-{value.day:02d} "
+            f"{value.hour:02d}:{value.minute:02d}:{value.second:02d}."
+            f"{value.microsecond // 1000:03d}"
+        )
+        offset = value.utcoffset()
+        if offset is None:
+            return f"DATETIME'{text}'"
+        sign = "-" if offset.days < 0 else "+"
+        minutes = abs(int(offset.total_seconds())) // 60
+        return f"DATETIMETZ'{text} {sign}{minutes // 60:02d}:{minutes % 60:02d}'"
+    if isinstance(value, date):
+        return f"DATE'{value.year:04d}-{value.month:02d}-{value.day:02d}'"
+    if isinstance(value, time):
+        return f"TIME'{value.hour:02d}:{value.minute:02d}:{value.second:02d}'"
+    return "'" + str(value).replace("'", "''") + "'"
 
 
 class DatabaseOperations(BaseDatabaseOperations):
@@ -47,6 +88,26 @@ class DatabaseOperations(BaseDatabaseOperations):
         if lookup_type in ("iexact", "icontains", "istartswith", "iendswith"):
             return "UPPER(%s)"
         return "%s"
+
+    def last_executed_query(self, cursor: Any, sql: str, params: Any) -> str:
+        # Used for connection.queries and the django.db.backends log; the statement
+        # itself is always executed with parameters. Falls back to the base form
+        # ("QUERY = ... - PARAMS = ...") for executemany() parameter lists and anything
+        # whose placeholders don't line up with the parameters.
+        if params is None:
+            return sql
+        if isinstance(params, (list, tuple)) and not any(
+            isinstance(param, (list, tuple)) for param in params
+        ):
+            literals = iter(params)
+            count = sum(token == "%s" for token in _PARAMETER_TOKEN.findall(sql))
+            if count == len(params):
+                return _PARAMETER_TOKEN.sub(
+                    lambda match: "%" if match[0] == "%%" else sql_literal(next(literals)),
+                    sql,
+                )
+        result: str = super().last_executed_query(cursor, sql, params)
+        return result
 
     def quote_name(self, name: str) -> str:
         if name.startswith('"') and name.endswith('"'):

@@ -39,6 +39,7 @@ Status values:
 | Connection | `is_usable()` pings with `reconnect=False`; a driver error means unusable | Verified (offline) | `UsabilityTests` |
 | Cursor | `%s` placeholders converted to `?`, `%%` kept as `%` | Verified (offline) | `test_percent_escapes_and_placeholders` |
 | Cursor | Named (`%(name)s`) parameters | Not supported, raises `NotSupportedError` | `test_named_parameters_fail_explicitly` |
+| Cursor | `connection.queries` and the `django.db.backends` log show parameters as CUBRID literals (`last_executed_query()`; strings with `''` quoting, bytes as `X'..'`, `DATE`/`TIME`/`DATETIME` literals, `NULL`); display only, statements still run with parameters | Verified | `tests/test_last_executed_query.py`, `check_last_executed_query` |
 | Migrations | `CreateModel` and reversing it (drop table) | Verified | `tests/live_smoke.py` |
 | Migrations | Django's `django_migrations` table | Verified | `tests/live_smoke.py` |
 | Migrations | `AddField` (nullable, and `NOT NULL` with a default on a table with rows), `AlterField` (type, length, `NULL` to `NOT NULL` with a default, `db_index`), `RemoveField`, `RenameField`, `RenameModel`, `AddIndex`/`RemoveIndex` (with `DESC` columns), `AddConstraint` with `UniqueConstraint`, `unique=True`, `ForeignKey` (created and added later), each applied and reversed | Verified | `tests/live_smoke.py` (`check_schema`, migrations `0004`, `0005`), `tests/test_schema.py` |
@@ -84,7 +85,7 @@ Status values:
 | Management | Flushing tables that form a cycle of `NOT NULL` foreign keys | Not supported (CUBRID can't defer foreign key checks) | — |
 | Management | `manage.py dbshell` runs `csql -C -u USER NAME@HOST [parameters]`; the password is never passed on the command line, and csql asks for it on a terminal | Verified against csql 11.4.7 | `DbshellTests`; manual run recorded in the pull request |
 | Management | `dbshell` with a non-default server port | Not supported: csql connects through the CUBRID master process (`cubrid_port_id`), not the broker `PORT` | — |
-| Upstream | Django 5.2.20 test modules `basic`, `lookup`, `transactions`, `null_queries`, `dates`, `datetimes`, `ordering`, `get_or_create`, `aggregation`, `introspection` | 531 tests: pass, except 16 listed expected failures (`DatabaseFeatures.django_test_expected_failures`, with reasons); 21 tests skip themselves on feature flags | CI job "Django test suite subset", `tests/upstream/` |
+| Upstream | Django 5.2.20 test modules `basic`, `lookup`, `transactions`, `null_queries`, `dates`, `datetimes`, `ordering`, `get_or_create`, `aggregation`, `introspection` | 531 tests: pass, except 12 listed expected failures (`DatabaseFeatures.django_test_expected_failures`, with reasons); 21 tests skip themselves on feature flags | CI job "Django test suite subset", `tests/upstream/` |
 | Upstream | Modules `backends`, `update` and others | Not run: they stop during table setup (mixed-case table names, a foreign key to a non-primary-key `to_field`) | — |
 | Relations | `ForeignKey(to_field=...)` pointing at a unique column that isn't the primary key | Not supported by CUBRID: a foreign key must reference the primary key | Django's `update` test models |
 
