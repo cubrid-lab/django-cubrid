@@ -971,6 +971,29 @@ def check_non_pk_foreign_key():
     assert not {City._meta.db_table, Country._meta.db_table} & set(tables), tables
 
 
+def check_case_only_renames():
+    """Case-only table and column renames keep the deferred index and key in step."""
+    from smoke_case_rename.models import Rack, Slot
+
+    call_command("migrate", "smoke_case_rename", interactive=False)
+    introspection = connection.introspection
+    tables = introspection.table_names()
+    assert "bar" in tables and "foo" not in tables, tables
+    with connection.cursor() as cursor:
+        columns = [c.name for c in introspection.get_table_description(cursor, "Bar")]
+        constraints = introspection.get_constraints(cursor, "Bar")
+        relations = introspection.get_relations(cursor, Slot._meta.db_table)
+    assert columns == ["id", "title"], columns
+    assert any(c["index"] and c["columns"] == ["title"] for c in constraints.values()), constraints
+    assert relations == {"rack_id": ("id", "bar")}, relations
+    rack = Rack.objects.create(label="top")
+    Slot.objects.create(rack=rack)
+    assert Slot.objects.get(rack__label="top").rack_id == rack.pk
+    call_command("migrate", "smoke_case_rename", "zero", interactive=False)
+    tables = introspection.table_names()
+    assert not {"foo", "bar", Slot._meta.db_table} & set(tables), tables
+
+
 def main():
     reader = f"django_reader_{uuid4().hex[:8]}"
     database = {
@@ -988,6 +1011,7 @@ def main():
             "smoke_relations",
             "smoke_case",
             "smoke_tofield",
+            "smoke_case_rename",
         ],
         DEFAULT_AUTO_FIELD="django.db.models.BigAutoField",
         USE_TZ=True,
@@ -1053,6 +1077,7 @@ def main():
         check_iexact_expressions(Writer)
         check_mixed_case_identifiers()
         check_non_pk_foreign_key()
+        check_case_only_renames()
 
         with connection.cursor() as cursor:
             cursor.execute(
