@@ -61,10 +61,9 @@ class BackendWiringTests(TestCase):
 
     def test_wrapper_identity_is_unchanged(self):
         import pycubrid
-        from django.db.backends.base.validation import BaseDatabaseValidation
-
         from django_pycubrid.client import DatabaseClient
         from django_pycubrid.creation import DatabaseCreation
+        from django_pycubrid.validation import DatabaseValidation
 
         db = connections["default"]
         self.assertEqual((db.vendor, db.display_name), ("cubrid", "CUBRID"))
@@ -75,7 +74,7 @@ class BackendWiringTests(TestCase):
             self.assertIs(getattr(db.Database, name), getattr(pycubrid, name))
         self.assertIs(db.client_class, DatabaseClient)
         self.assertIs(db.creation_class, DatabaseCreation)
-        self.assertIs(db.validation_class, BaseDatabaseValidation)
+        self.assertIs(db.validation_class, DatabaseValidation)
 
     def test_feature_values_are_unchanged(self):
         expected = {
@@ -88,6 +87,9 @@ class BackendWiringTests(TestCase):
             "uses_savepoints": True,
             "can_release_savepoints": False,
             "supports_default_keyword_in_insert": False,
+            "supports_paramstyle_pyformat": False,
+            "bare_select_suffix": " FROM db_root",
+            "ignores_table_name_case": True,
             "supports_timezones": False,
             "supports_json_field": False,
             "supports_over_clause": False,
