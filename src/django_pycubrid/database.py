@@ -7,7 +7,7 @@ pycubrid 1.18's ``Binary()`` accepts only ``bytes``, ``bytearray`` and ``str``.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pycubrid
 from pycubrid import (
@@ -25,7 +25,9 @@ from pycubrid import (
     paramstyle,
     threadsafety,
 )
-from pycubrid.connection import Connection
+
+if TYPE_CHECKING:
+    from pycubrid.connection import Connection
 
 # Everything Django reads from DatabaseWrapper.Database: the PEP 249 exceptions (the
 # same classes as pycubrid's), connect() and Binary().
