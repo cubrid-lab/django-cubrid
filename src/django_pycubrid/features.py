@@ -13,6 +13,11 @@ class DatabaseFeatures(BaseDatabaseFeatures):
     uses_savepoints = True
     can_release_savepoints = False
     supports_default_keyword_in_insert = False
+    # CUBRID 11.4 parses CHECK constraints but doesn't enforce them: a row that violates
+    # one is stored. Declaring no support makes Django warn instead of pretending.
+    supports_column_check_constraints = False
+    supports_table_check_constraints = False
+    can_introspect_check_constraints = False
     supports_timezones = False
     supports_json_field = False
     supports_over_clause = False

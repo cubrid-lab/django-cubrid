@@ -242,6 +242,84 @@ def check_dates(Event):
     Event.objects.all().delete()
 
 
+def check_field_types(Typed):
+    """Every mapped field type round-trips, including NULL and boundary values."""
+    from datetime import timedelta
+    from decimal import Decimal
+    from uuid import UUID
+
+    from django.core.exceptions import ValidationError
+
+    rows = [
+        {
+            "flag": True,
+            "small": -32768,
+            "big": 2**63 - 1,
+            "text": "long text " * 2000,
+            "amount": Decimal("-12345678.1234"),
+            "ratio": 0.1,
+            "uuid": UUID("12345678-1234-5678-1234-567812345678"),
+            "payload": bytes(range(256)) * 4,
+            "elapsed": timedelta(days=-1, microseconds=1),
+            "positive_small": 32767,
+            "positive": 2147483647,
+            "positive_big": 2**63 - 1,
+            "address": "2001:db8::8a2e:370:7334",
+            "slug": "a-slug",
+            "path": "/tmp/file.txt",
+        },
+        {
+            "flag": False,
+            "small": 0,
+            "big": -(2**63),
+            "text": "",
+            "amount": Decimal("0.0001"),
+            "ratio": -1.5e300,
+            "uuid": UUID(int=0),
+            "payload": b"",
+            "elapsed": timedelta(days=3, hours=4, microseconds=5),
+            "positive_small": 0,
+            "positive": 0,
+            "positive_big": 0,
+            "address": "192.0.2.1",
+            "slug": "",
+            "path": "",
+        },
+        {name: None for name in ("flag", "small", "big", "text", "amount", "ratio", "uuid")}
+        | {"payload": None, "elapsed": None, "positive_small": None, "positive": None}
+        | {"positive_big": None, "address": None, "slug": None, "path": None},
+    ]
+    for values in rows:
+        stored = Typed.objects.get(pk=Typed.objects.create(**values).pk)
+        for name, value in values.items():
+            got = getattr(stored, name)
+            if name == "payload" and got is not None:
+                got = bytes(got)
+            assert got == value, (name, got, value)
+
+    # BinaryField also accepts memoryview, which pycubrid's Binary() alone rejects.
+    view = Typed.objects.create(payload=memoryview(b"view"))
+    assert bytes(Typed.objects.get(pk=view.pk).payload) == b"view"
+
+    # Lookups on the converted types.
+    assert Typed.objects.filter(uuid=UUID(int=0)).count() == 1
+    assert Typed.objects.filter(elapsed__gt=timedelta(days=1)).count() == 1
+    assert Typed.objects.filter(flag=False).count() == 1
+
+    # CUBRID doesn't enforce CHECK constraints, so a negative value in a positive field
+    # is stored; model validation still rejects it.
+    negative = Typed(positive=-1)
+    try:
+        negative.full_clean()
+    except ValidationError as exc:
+        assert "positive" in exc.message_dict, exc
+    else:
+        raise AssertionError("full_clean() accepted a negative PositiveIntegerField.")
+    negative.save()
+    assert Typed.objects.get(pk=negative.pk).positive == -1
+    Typed.objects.all().delete()
+
+
 def main():
     reader = f"django_reader_{uuid4().hex[:8]}"
     database = {
@@ -264,7 +342,7 @@ def main():
     )
     django.setup()
 
-    from smoke_app.models import Event, ExistingItem, Item
+    from smoke_app.models import Event, ExistingItem, Item, Typed
 
     if connection.introspection.table_names():
         raise RuntimeError("The smoke test requires an empty, disposable database.")
@@ -300,6 +378,7 @@ def main():
         check_savepoints(Item)
         check_lookups(Item)
         check_dates(Event)
+        check_field_types(Typed)
 
         with connection.cursor() as cursor:
             cursor.execute(
@@ -348,6 +427,7 @@ def main():
         tables = connection.introspection.table_names()
         assert Item._meta.db_table not in tables
         assert Event._meta.db_table not in tables
+        assert Typed._meta.db_table not in tables
         print("PASS: CUBRID", ".".join(map(str, connection.get_database_version())))
     finally:
         connection.close()

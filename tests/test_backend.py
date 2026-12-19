@@ -68,7 +68,11 @@ class BackendWiringTests(TestCase):
 
         db = connections["default"]
         self.assertEqual((db.vendor, db.display_name), ("cubrid", "CUBRID"))
-        self.assertIs(db.Database, pycubrid)
+        from django_pycubrid import database
+
+        self.assertIs(db.Database, database)
+        for name in ("Error", "DatabaseError", "OperationalError", "IntegrityError"):
+            self.assertIs(getattr(db.Database, name), getattr(pycubrid, name))
         self.assertIs(db.client_class, BaseDatabaseClient)
         self.assertIs(db.creation_class, DatabaseCreation)
         self.assertIs(db.validation_class, BaseDatabaseValidation)
