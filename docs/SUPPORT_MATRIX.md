@@ -34,7 +34,10 @@ Status values:
 | Area | Feature | Status | Evidence / tracking |
 |---|---|---|---|
 | Connection | Load `ENGINE = "django_pycubrid"` without connecting | Verified (offline) | `test_engine_loads_without_connecting` |
-| Connection | `HOST`, `PORT` (default 33000), `NAME`, `USER`, `PASSWORD` | Verified for the smoke settings | `tests/live_smoke.py`; full forwarding tests in #10 |
+| Connection | `HOST`, `PORT` (default 33000), `NAME`, `USER` (default `dba`), `PASSWORD` and `OPTIONS` forwarded to `pycubrid.connect` | Verified (offline); smoke settings verified live | `tests/test_connection.py` (`ConnectionSettingsTests`), `tests/live_smoke.py` |
+| Connection | Missing `NAME` fails before any network I/O; driver connection errors raise Django's `OperationalError` | Verified (offline) | `ConnectionSettingsTests` |
+| Connection | `AUTOCOMMIT` setting and `set_autocommit()` reach the driver | Verified (offline) | `AutocommitTests` |
+| Connection | `is_usable()` pings with `reconnect=False`; a driver error means unusable | Verified (offline) | `UsabilityTests` |
 | Cursor | `%s` placeholders converted to `?`, `%%` kept as `%` | Verified (offline) | `test_percent_escapes_and_placeholders` |
 | Cursor | Named (`%(name)s`) parameters | Not supported, raises `NotSupportedError` | `test_named_parameters_fail_explicitly` |
 | Migrations | `CreateModel` and reversing it (drop table) | Verified | `tests/live_smoke.py` |
@@ -52,8 +55,8 @@ Status values:
 | Queries | Date/time extraction and truncation (`__month`, `__day`, `dates()`, `Trunc`, `Extract`) | Not supported (`NotImplementedError`) | #17 |
 | Queries | Plain `__year` filter (Django turns it into a `BETWEEN` range) | Declared | — |
 | Queries | Window functions, `INTERSECT`, `EXCEPT` | Not supported (feature flags off) | — |
-| Transactions | `transaction.atomic()` rollback | Verified | `tests/live_smoke.py` |
-| Transactions | `transaction.atomic()` commit | Declared | #10 |
+| Transactions | `transaction.atomic()` rollback, checked from a new connection | Verified | `tests/live_smoke.py` |
+| Transactions | `transaction.atomic()` commit, checked from a new connection | Verified | `tests/live_smoke.py` |
 | Transactions | Savepoints, nested `atomic()` | Not supported (`uses_savepoints = False`) | #19 |
 | Time zones | `USE_TZ = True` with naive `DATETIME` columns, converted in Python | Declared | `DatabaseOperations` converters |
 | Time zones | Database time zone support | Not supported (`supports_timezones = False`) | — |

@@ -73,7 +73,8 @@ CUBRID_DATABASE=testdb CUBRID_PASSWORD='' uv run --locked python tests/live_smok
 
 The live smoke test expects an empty, disposable CUBRID database and uses the
 `dba` account to provision fixtures. It applies and reverses a Django migration,
-exercises ORM CRUD, and verifies an atomic rollback. It also checks that a
+exercises ORM CRUD, and verifies that an atomic block commits and that a failed one
+rolls back. It also checks that a
 second account with `SELECT` grants can read an unmanaged model and cannot update
 its rows. The smoke test creates Django's migration tracking table.
 `CUBRID_HOST` and `CUBRID_PORT` default to `localhost` and `33000`.

@@ -48,13 +48,19 @@ def main():
         Item.objects.filter(pk=item.pk).update(count=2)
         assert Item.objects.get(pk=item.pk).count == 2
 
+        with transaction.atomic():
+            Item.objects.create(name="committed", count=3)
         try:
             with transaction.atomic():
-                Item.objects.create(name="rolled back", count=3)
+                Item.objects.create(name="rolled back", count=4)
                 raise RollBack
         except RollBack:
             pass
+        # A new connection sees only what was committed.
+        connection.close()
+        assert Item.objects.filter(name="committed").exists()
         assert not Item.objects.filter(name="rolled back").exists()
+        Item.objects.filter(name="committed").delete()
         item.delete()
         assert not Item.objects.exists()
 

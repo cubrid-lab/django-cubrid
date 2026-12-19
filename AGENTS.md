@@ -21,6 +21,7 @@ follow [CONTRIBUTING.md](CONTRIBUTING.md); everything there applies to agents to
 | `src/django_pycubrid/operations.py` | `DatabaseOperations` (quoting, value adaptation, converters) |
 | `src/django_pycubrid/introspection.py` | `DatabaseIntrospection` |
 | `src/django_pycubrid/schema.py` | `DatabaseSchemaEditor` |
+| `tests/test_connection.py` | Offline characterization of connection settings, autocommit and `is_usable` |
 | `tests/test_backend.py` | Offline unit tests (no database), `unittest.TestCase` classes run by pytest |
 | `tests/live_smoke.py` | Live test against a disposable CUBRID database |
 | `tests/smoke_app/` | Django app and migration used by the live test |
