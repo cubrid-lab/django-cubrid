@@ -155,10 +155,35 @@ class ExecutedStatementTests(TestCase):
             self.cursor.execute("SELECT %s", [2])
         self.assertEqual(self.logged(), "SELECT 2")
 
+    def test_a_nested_call_does_not_replace_the_outer_statement(self):
+        class Blocked(Exception):
+            pass
+
+        def nested_then_block(execute, sql, params, many, context):
+            if sql == "SELECT 2":
+                context["cursor"].execute("SELECT 1")
+                raise Blocked
+            return execute(sql, params, many, context)
+
+        def nested_after_running(execute, sql, params, many, context):
+            if sql == "SELECT 4":
+                result = execute(sql, params, many, context)
+                context["cursor"].execute("SELECT 5")
+                return result
+            return execute(sql, params, many, context)
+
+        with self.db.execute_wrapper(nested_then_block), self.assertRaises(Blocked):
+            self.cursor.execute("SELECT 2")
+        self.assertEqual([q["sql"] for q in self.db.queries_log], ["SELECT 1", "SELECT 2"])
+        self.db.queries_log.clear()
+        with self.db.execute_wrapper(nested_after_running):
+            self.cursor.execute("SELECT 4")
+        self.assertEqual([q["sql"] for q in self.db.queries_log], ["SELECT 5", "SELECT 4"])
+
     def test_parameters_changed_after_execute_are_not_logged(self):
         def mutate(execute, sql, params, many, context):
             result = execute(sql, params, many, context)
-            params[0] = bytearray(b"b")
+            params[0][:] = b"b"
             return result
 
         with self.db.execute_wrapper(mutate):

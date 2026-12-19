@@ -75,12 +75,24 @@ class CursorDebugWrapper(backend_utils.CursorDebugWrapper):
     def __init__(self, cursor: Cursor, db: DatabaseWrapper) -> None:
         super().__init__(cursor, db)
         cursor.render_statement = partial(db.ops.last_executed_query, None)
+        self._depth = 0
 
     def execute(self, sql: Any, params: Any = None) -> Any:
-        # A call that a wrapper stops before it reaches the cursor is logged with the
-        # SQL Django passed, not with the cursor's previous statement.
-        self.cursor.executed_query = None
-        return super().execute(sql, params)
+        # The rendered statement belongs to this call: cleared first, so a call that
+        # a wrapper stops before it reaches the cursor is logged with the SQL Django
+        # passed, and restored afterwards when an execute wrapper ran this call
+        # inside another one (through context["cursor"]), so the outer call is
+        # logged with its own statement. After a top-level call it stays readable.
+        cursor = self.cursor
+        outer = cursor.executed_query
+        cursor.executed_query = None
+        self._depth += 1
+        try:
+            return super().execute(sql, params)
+        finally:
+            self._depth -= 1
+            if self._depth:
+                cursor.executed_query = outer
 
 
 class DatabaseWrapper(BaseDatabaseWrapper):
