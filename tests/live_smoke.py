@@ -686,6 +686,30 @@ def check_relations():
         model.objects.all().delete()
 
 
+def check_composite_foreign_key():
+    """Introspection reports every column of a foreign key over two columns."""
+    parent, child = "smoke_composite_parent", "smoke_composite_child"
+    with connection.cursor() as cursor:
+        cursor.execute(f"CREATE TABLE {parent} (a INT, b VARCHAR(10), PRIMARY KEY (a, b))")
+        cursor.execute(
+            f"CREATE TABLE {child} (id INT PRIMARY KEY, y VARCHAR(10), x INT, "
+            f"CONSTRAINT fk_smoke_composite FOREIGN KEY (x, y) REFERENCES {parent} (a, b))"
+        )
+        try:
+            introspection = connection.introspection
+            constraints = introspection.get_constraints(cursor, child)
+            key = constraints["fk_smoke_composite"]
+            assert key["columns"] == ["x", "y"], constraints
+            assert key["foreign_key"] == (parent, "a"), constraints
+            assert len(key["orders"]) == 2 and not key["index"], constraints
+            assert introspection.get_relations(cursor, child) == {
+                "x": ("a", parent),
+                "y": ("b", parent),
+            }
+        finally:
+            cursor.execute(f"DROP TABLE IF EXISTS {child}, {parent}")
+
+
 def check_owner_isolation(Writer):
     """Introspection as DBA ignores another user's table with the same name."""
     owner = f"django_other_{uuid4().hex[:8]}"
@@ -921,6 +945,7 @@ def main():
         check_durations(Span)
         check_schema(Writer, Book)
         check_flush(Writer, Book, Category)
+        check_composite_foreign_key()
         check_relations()
         check_owner_isolation(Writer)
         check_mixed_case_identifiers()
