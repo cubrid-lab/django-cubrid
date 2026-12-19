@@ -10,6 +10,13 @@ from django.utils import timezone
 
 
 class DatabaseOperations(BaseDatabaseOperations):
+    def lookup_cast(self, lookup_type: str, internal_type: str | None = None) -> str:
+        # Case-insensitive pattern lookups compare UPPER() of both sides; the right-hand
+        # side gets UPPER() from DatabaseWrapper.operators and pattern_ops.
+        if lookup_type in ("iexact", "icontains", "istartswith", "iendswith"):
+            return "UPPER(%s)"
+        return "%s"
+
     def quote_name(self, name: str) -> str:
         if name.startswith('"') and name.endswith('"'):
             return name

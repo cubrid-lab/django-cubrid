@@ -49,9 +49,10 @@ Status values:
 | Fields | `JSONField` | Not supported (`supports_json_field = False`) | — |
 | Fields | Foreign keys and other relations | Not supported | #21 |
 | Queries | `create`, `get`, `filter(pk=…)`, `update`, `delete`, `exists` | Verified | `tests/live_smoke.py` |
-| Queries | `gt`, `gte`, `lt`, `lte` lookups | Declared | `DatabaseWrapper.operators` |
-| Queries | `in` lookup | Declared (compiles with Django's generic lookup) | — |
-| Queries | `contains`, `startswith`, `iexact` and other pattern lookups, `regex` | Not supported (fails while compiling the query) | #16 |
+| Queries | `gt`, `gte`, `lt`, `lte`, `in` lookups | Verified | `tests/live_smoke.py` (`check_lookups`), `tests/test_lookups.py` |
+| Queries | `iexact`, `contains`, `icontains`, `startswith`, `istartswith`, `endswith`, `iendswith`, with values or expressions on the right; `%`, `_` and `\` in values match literally | Verified | `tests/live_smoke.py` (`check_lookups`), `tests/test_lookups.py` |
+| Queries | Case-insensitive lookups fold ASCII letters only (CUBRID's `UPPER()` with the default collation leaves `ü`, `ï` and other letters unchanged) | Limitation, verified | `check_lookups` |
+| Queries | `regex` (case-sensitive, `REGEXP BINARY`) and `iregex` (`REGEXP`), using CUBRID's regular expression syntax rather than Python's | Verified for simple patterns | `check_lookups` |
 | Queries | Date/time extraction and truncation (`__month`, `__day`, `dates()`, `Trunc`, `Extract`) | Not supported (`NotImplementedError`) | #17 |
 | Queries | Plain `__year` filter (Django turns it into a `BETWEEN` range) | Declared | — |
 | Queries | Window functions, `INTERSECT`, `EXCEPT` | Not supported (feature flags off) | — |

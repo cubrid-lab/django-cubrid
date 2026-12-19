@@ -82,12 +82,36 @@ class DatabaseWrapper(BaseDatabaseWrapper):
         "DecimalField": "NUMERIC(%(max_digits)s, %(decimal_places)s)",
         "FloatField": "DOUBLE",
     }
+    # CUBRID's LIKE is case-sensitive, and backslash is an ordinary character in string
+    # literals, so '\\' below is a one-character escape. Case-insensitive lookups compare
+    # UPPER() of both sides (see DatabaseOperations.lookup_cast). REGEXP is
+    # case-insensitive unless BINARY is given.
     operators = {
         "exact": "= %s",
+        "iexact": "LIKE UPPER(%s) ESCAPE '\\'",
+        "contains": "LIKE %s ESCAPE '\\'",
+        "icontains": "LIKE UPPER(%s) ESCAPE '\\'",
+        "regex": "REGEXP BINARY %s",
+        "iregex": "REGEXP %s",
         "gt": "> %s",
         "gte": ">= %s",
         "lt": "< %s",
         "lte": "<= %s",
+        "startswith": "LIKE %s ESCAPE '\\'",
+        "endswith": "LIKE %s ESCAPE '\\'",
+        "istartswith": "LIKE UPPER(%s) ESCAPE '\\'",
+        "iendswith": "LIKE UPPER(%s) ESCAPE '\\'",
+    }
+    # Used when the right-hand side is an expression such as F() rather than a value:
+    # escape its wildcards in SQL, then add the pattern's own wildcards.
+    pattern_esc = r"REPLACE(REPLACE(REPLACE({}, '\', '\\'), '%%', '\%%'), '_', '\_')"
+    pattern_ops = {
+        "contains": r"LIKE '%%' || {} || '%%' ESCAPE '\'",
+        "icontains": r"LIKE '%%' || UPPER({}) || '%%' ESCAPE '\'",
+        "startswith": r"LIKE {} || '%%' ESCAPE '\'",
+        "istartswith": r"LIKE UPPER({}) || '%%' ESCAPE '\'",
+        "endswith": r"LIKE '%%' || {} ESCAPE '\'",
+        "iendswith": r"LIKE '%%' || UPPER({}) ESCAPE '\'",
     }
 
     def get_connection_params(self) -> dict[str, Any]:

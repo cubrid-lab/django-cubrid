@@ -9,6 +9,55 @@ from django.core.management import call_command
 from django.db import DatabaseError, connection, connections, transaction
 
 
+def check_lookups(Item):
+    """Pattern, regex and comparison lookups against rows that contain wildcards."""
+    from django.db.models import CharField, Value
+
+    names = ["Apple", "apple pie", "Banana", "100% sure", "snake_case", "back\\slash", "Ünïcode"]
+    Item.objects.bulk_create(Item(name=name, count=index) for index, name in enumerate(names))
+
+    def matches(**lookup):
+        return set(Item.objects.filter(**lookup).values_list("name", flat=True))
+
+    def pattern(text):
+        return Value(text, output_field=CharField())
+
+    expected = [
+        ({"name__exact": "Apple"}, {"Apple"}),
+        ({"name__iexact": "APPLE"}, {"Apple"}),
+        ({"name__iexact": "a_ple"}, set()),
+        ({"name__contains": "pp"}, {"Apple", "apple pie"}),
+        ({"name__contains": "%"}, {"100% sure"}),
+        ({"name__contains": "_"}, {"snake_case"}),
+        ({"name__contains": "\\"}, {"back\\slash"}),
+        ({"name__icontains": "APP"}, {"Apple", "apple pie"}),
+        ({"name__startswith": "a"}, {"apple pie"}),
+        ({"name__istartswith": "A"}, {"Apple", "apple pie"}),
+        ({"name__endswith": "e"}, {"Apple", "apple pie", "100% sure", "snake_case", "Ünïcode"}),
+        ({"name__iendswith": "NA"}, {"Banana"}),
+        # CUBRID's UPPER() folds ASCII letters only with the default collation, so
+        # case-insensitive matching of other letters is a documented limitation.
+        ({"name__iexact": "ÜNÏCODE"}, set()),
+        ({"name__iexact": "ÜnïCODE"}, {"Ünïcode"}),
+        ({"name__regex": "^[A-Z]"}, {"Apple", "Banana"}),
+        ({"name__iregex": "^a"}, {"Apple", "apple pie"}),
+        ({"name__contains": pattern("_")}, {"snake_case"}),
+        ({"name__icontains": pattern("E_C")}, {"snake_case"}),
+        ({"name__startswith": pattern("100%")}, {"100% sure"}),
+        ({"name__endswith": pattern("Pie")}, set()),
+        ({"name__iendswith": pattern("Pie")}, {"apple pie"}),
+        ({"count__gt": 4}, {"back\\slash", "Ünïcode"}),
+        ({"count__gte": 5}, {"back\\slash", "Ünïcode"}),
+        ({"count__lt": 1}, {"Apple"}),
+        ({"count__lte": 1}, {"Apple", "apple pie"}),
+        ({"count__in": [2, 3]}, {"Banana", "100% sure"}),
+    ]
+    for lookup, names_expected in expected:
+        found = matches(**lookup)
+        assert found == names_expected, (lookup, found, names_expected)
+    Item.objects.all().delete()
+
+
 def main():
     reader = f"django_reader_{uuid4().hex[:8]}"
     database = {
@@ -63,6 +112,8 @@ def main():
         Item.objects.filter(name="committed").delete()
         item.delete()
         assert not Item.objects.exists()
+
+        check_lookups(Item)
 
         with connection.cursor() as cursor:
             cursor.execute(
