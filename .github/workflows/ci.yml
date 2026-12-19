@@ -24,13 +24,55 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Build and install the wheel
+      # Same uv release and reviewed action commit as cubrid-lab/pycubrid and
+      # cubrid-lab/sqlalchemy-cubrid. The cache is keyed on the lock and project file.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.17"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+      - name: Check that uv.lock is current
+        run: uv lock --check
+      - name: Build the wheel and sdist
         run: |
-          python -m pip install build
-          python -m build
-          python -m pip install dist/*.whl
+          uv build
+          ls dist/*.whl dist/*.tar.gz
+      # The tests run against the built wheel in its own environment, never against
+      # src/ or an editable install. Runtime dependencies come from the lock.
+      - name: Install the wheel into a clean environment
+        run: |
+          uv venv "$RUNNER_TEMP/wheel-env"
+          uv export --locked --no-default-groups --no-emit-project \
+            --format requirements-txt --output-file "$RUNNER_TEMP/requirements.txt"
+          uv pip install --python "$RUNNER_TEMP/wheel-env/bin/python" \
+            --require-hashes -r "$RUNNER_TEMP/requirements.txt"
+          uv pip install --python "$RUNNER_TEMP/wheel-env/bin/python" --no-deps dist/*.whl
+          uv pip list --python "$RUNNER_TEMP/wheel-env/bin/python"
+          echo "TEST_PYTHON=$RUNNER_TEMP/wheel-env/bin/python" >> "$GITHUB_ENV"
+      - name: Verify the tests import the installed distribution
+        run: |
+          "$TEST_PYTHON" - <<'PY'
+          import json
+          import os
+          import pathlib
+          from importlib.metadata import distribution
+
+          import django_pycubrid
+
+          module = pathlib.Path(django_pycubrid.__file__).resolve()
+          workspace = pathlib.Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+          assert workspace not in module.parents, f"imported from the checkout: {module}"
+          assert "site-packages" in module.parts, f"not an installed module: {module}"
+          direct_url = distribution("django-pycubrid").read_text("direct_url.json")
+          if direct_url is not None:
+              assert not json.loads(direct_url).get("dir_info", {}).get("editable"), direct_url
+          print("django_pycubrid imported from", module)
+          PY
       - name: Run unit tests
-        run: python -m unittest discover -s tests
+        run: '"$TEST_PYTHON" -m unittest discover -s tests'
       - name: Start CUBRID 11.4.7
         run: |
           docker run --detach --name django-cubrid-ci \
@@ -38,7 +80,7 @@ jobs:
             cubrid/cubrid:11.4@sha256:a8c8792f8092cb4ddf200cf0ab1bb6caac164194d9aec9d6ff2a828c3ec1b604
       - name: Wait for the database
         run: |
-          python - <<'PY'
+          "$TEST_PYTHON" - <<'PY'
           import os
           import time
 
@@ -64,7 +106,7 @@ jobs:
                   time.sleep(2)
           PY
       - name: Verify the Django ORM against CUBRID
-        run: python tests/live_smoke.py
+        run: '"$TEST_PYTHON" tests/live_smoke.py'
       - name: Show CUBRID logs on failure
         if: failure()
         run: docker logs django-cubrid-ci
