@@ -16,7 +16,11 @@ follow [CONTRIBUTING.md](CONTRIBUTING.md); everything there applies to agents to
 
 | Path | Contents |
 |---|---|
-| `src/django_pycubrid/base.py` | Cursor adapter, features, operations, introspection, schema editor and `DatabaseWrapper` |
+| `src/django_pycubrid/base.py` | `DatabaseWrapper`, the `Cursor` adapter and `convert_placeholders` |
+| `src/django_pycubrid/features.py` | `DatabaseFeatures` flags |
+| `src/django_pycubrid/operations.py` | `DatabaseOperations` (quoting, value adaptation, converters) |
+| `src/django_pycubrid/introspection.py` | `DatabaseIntrospection` |
+| `src/django_pycubrid/schema.py` | `DatabaseSchemaEditor` |
 | `tests/test_backend.py` | Offline unit tests (no database) |
 | `tests/live_smoke.py` | Live test against a disposable CUBRID database |
 | `tests/smoke_app/` | Django app and migration used by the live test |
