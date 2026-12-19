@@ -30,6 +30,17 @@ class DatabaseFeatures(BaseDatabaseFeatures):
     supports_over_clause = False
     supports_select_intersection = False
     supports_select_difference = False
+    # INSERT has no ON CONFLICT/IGNORE form here, so bulk_create(ignore_conflicts=True)
+    # would raise; with this off, many-to-many add() skips rows that already exist.
+    supports_ignore_conflicts = False
+    # EXISTS(...) can't be selected or compared as a value, so Django wraps it in
+    # CASE WHEN, as it does for Oracle.
+    supports_boolean_expr_in_select_clause = False
+    # DurationField is stored as BIGINT microseconds.
+    introspected_field_types = {
+        **BaseDatabaseFeatures.introspected_field_types,
+        "DurationField": "BigIntegerField",
+    }
 
     # Django's own test suite (tests/runtests.py) reads these two attributes when it
     # runs against this backend; .github/workflows/ci.yml runs the modules listed in
@@ -40,12 +51,10 @@ class DatabaseFeatures(BaseDatabaseFeatures):
         "basic.tests.ModelTest.test_microsecond_precision",
         "basic.tests.ModelRefreshTests.test_refresh_unsaved",
         "basic.tests.ModelRefreshTests.test_refresh_with_related",
-        # EXISTS(...) used as a value (selected, or compared with =) is a syntax error.
+        # EXISTS(...) compared with = is rejected ("' exists ' operator is not defined
+        # on type integer").
         "lookup.tests.LookupTests.test_exact_exists",
-        "lookup.tests.LookupTests.test_nested_outerref_lhs",
         "lookup.tests.LookupQueryingTests.test_filter_exists_lhs",
-        "aggregation.test_filter_argument.FilteredAggregateTests."
-        "test_filtered_aggregate_ref_multiple_subquery_annotation",
         # CUBRID's REGEXP has no backreferences.
         "lookup.tests.LookupTests.test_regex_backreferencing",
         # ORDER BY a cast constant is rejected ("invalid use of cast").
@@ -62,13 +71,9 @@ class DatabaseFeatures(BaseDatabaseFeatures):
         # A foreign key's index is reported as the foreign key constraint, not as a
         # separate index entry.
         "introspection.tests.IntrospectionTests.test_get_constraints_indexes_orders",
-        # DurationField is stored as BIGINT and introspects as BigIntegerField.
-        "introspection.tests.IntrospectionTests.test_get_table_description_types",
-    }
-    django_test_skips = {
-        # Adding existing rows to a many-to-many relation relies on ignore_conflicts,
-        # which this backend doesn't implement for CUBRID yet; the class fixture fails.
-        "M2M add() of existing rows raises IntegrityError": {
-            "aggregation.tests.AggregateTestCase",
-        },
+        # Arithmetic between DateTimeFields, and Coalesce of a Python date or time
+        # with a column, aren't implemented yet.
+        "aggregation.tests.AggregateTestCase.test_aggregation_default_using_duration_from_database",
+        "aggregation.tests.AggregateTestCase.test_aggregation_default_using_date_from_python",
+        "aggregation.tests.AggregateTestCase.test_aggregation_default_using_time_from_python",
     }
