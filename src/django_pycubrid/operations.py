@@ -80,8 +80,13 @@ class DatabaseOperations(BaseDatabaseOperations):
         # CUBRID checks foreign keys on every statement and can't defer them, so rows
         # are deleted from referencing tables first. Nullable keys that point back
         # into a cycle (or at their own table) are set to NULL before the deletes.
+        # With allow_cascade (flush of some apps, TransactionTestCase.available_apps),
+        # tables outside the set whose rows reference it are emptied too, as CASCADE
+        # does on other backends.
         tables = list(tables)
         introspection = cast("DatabaseIntrospection", self.connection.introspection)
+        if allow_cascade and tables:
+            tables += cascade_tables(tables, introspection._foreign_key_edges())
         keys = introspection._flush_foreign_keys(tables)
         order, to_clear = flush_order(tables, keys)
         update, set_, delete, from_ = (
@@ -217,6 +222,25 @@ class DatabaseOperations(BaseDatabaseOperations):
                 target,
             )
         return sql, params
+
+
+def cascade_tables(tables: Sequence[str], edges: Sequence[tuple[str, str]]) -> list[str]:
+    """Tables outside ``tables`` that reference them, directly or through each other.
+
+    ``edges`` holds (referencing table, referenced table) pairs in the catalog's lower
+    case. Returns the extra tables by name, in catalog spelling.
+    """
+    reached = {table.lower() for table in tables}
+    extra: set[str] = set()
+    pending = list(reached)
+    while pending:
+        target = pending.pop()
+        for table, referenced in edges:
+            if referenced == target and table not in reached:
+                reached.add(table)
+                extra.add(table)
+                pending.append(table)
+    return sorted(extra)
 
 
 def flush_order(

@@ -453,6 +453,34 @@ def check_flush(Writer, Book, Category):
         finally:
             cursor.execute('DROP TABLE IF EXISTS "ZzChild", "AaParent"')
 
+    # allow_cascade also empties tables outside the set that reference it, through
+    # another outside table too; without it they are left alone.
+    writers = Writer._meta.db_table
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "CREATE TABLE smoke_cascade_note (id INT PRIMARY KEY, writer_id BIGINT NOT NULL "
+            f"REFERENCES {writers} (id), self_id INT REFERENCES smoke_cascade_note (id))"
+        )
+        cursor.execute(
+            "CREATE TABLE smoke_cascade_tag (id INT PRIMARY KEY, note_id INT NOT NULL "
+            "REFERENCES smoke_cascade_note (id))"
+        )
+        try:
+            plain = connection.ops.sql_flush(no_style(), [writers])
+            assert not any("smoke_cascade" in sql for sql in plain), plain
+            author = Writer.objects.create(name="Cascade", email="cascade@example.com")
+            cursor.execute("INSERT INTO smoke_cascade_note VALUES (1, %s, NULL)", [author.pk])
+            cursor.execute("INSERT INTO smoke_cascade_note VALUES (2, %s, 1)", [author.pk])
+            cursor.execute("INSERT INTO smoke_cascade_tag VALUES (1, 2)")
+            statements = connection.ops.sql_flush(no_style(), [writers], allow_cascade=True)
+            connection.ops.execute_sql_flush(statements)
+            assert not Writer.objects.exists(), statements
+            for table in ("smoke_cascade_note", "smoke_cascade_tag"):
+                cursor.execute(f"SELECT COUNT(*) FROM {table}")
+                assert cursor.fetchone() == (0,), (table, statements)
+        finally:
+            cursor.execute("DROP TABLE IF EXISTS smoke_cascade_tag, smoke_cascade_note")
+
 
 def check_owner_isolation(Writer):
     """Introspection as DBA ignores another user's table with the same name."""

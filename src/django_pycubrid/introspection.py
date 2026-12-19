@@ -175,6 +175,22 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
             constraints[name]["orders"].append(order)
         return constraints
 
+    def _foreign_key_edges(self) -> list[tuple[str, str]]:
+        """(table, referenced table) in lower case for every foreign key of the user."""
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT DISTINCT class_name FROM db_index WHERE is_foreign_key = 'YES' "
+                "AND owner_name = CURRENT_USER"
+            )
+            referencing = sorted(name.lower() for (name,) in cursor.fetchall())
+        return sorted(
+            {
+                (table, target.lower())
+                for table in referencing
+                for _, _, target, _ in self._foreign_keys(table)
+            }
+        )
+
     def _flush_foreign_keys(self, tables: Sequence[str]) -> list[tuple[str, str, str, bool]]:
         """(table, column, referenced table, column is nullable) for keys among tables."""
         if not tables:
