@@ -49,6 +49,15 @@ database isn't empty, unless you pass `--keepdb`. At the end of a normal run it 
 only the tables Django created there, and only in the database it prepared in that
 run; it never creates or drops a database. `--parallel` is not supported. Test
 suites without database tests don't need `TEST.NAME`.
+
+When the test runner prepares the database it creates a marker table,
+`django_pycubrid_test_marker`, there. `--keepdb` reuses a non-empty database only when
+it has that marker, so a mistyped `TEST.NAME` that points at a real database is
+refused before anything changes it. The marker is dropped together with the last
+table at the end of a normal run, and stays while `--keepdb` keeps the tables. A
+database kept with `--keepdb` before the marker existed is refused once: check that
+`TEST.NAME` names your test database, then empty it, or mark it yourself with
+`CREATE TABLE django_pycubrid_test_marker (created_at DATETIME)`.
 For a pre-existing table, map its columns explicitly in a model with `managed = False`
 and use an account with `SELECT` grants. When the reader differs from the table
 owner, a CUBRID synonym gives Django a single table identifier for its generated
