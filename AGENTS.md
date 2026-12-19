@@ -20,16 +20,17 @@ follow [CONTRIBUTING.md](CONTRIBUTING.md); everything there applies to agents to
 | `tests/test_backend.py` | Offline unit tests (no database) |
 | `tests/live_smoke.py` | Live test against a disposable CUBRID database |
 | `tests/smoke_app/` | Django app and migration used by the live test |
+| `Makefile` | uv-based install, test, build and live-smoke targets |
 | `.github/workflows/ci.yml` | Lock check, uv build, installed-wheel tests, live smoke |
 
 ## Commands
 
 ```sh
 uv lock --check
-uv sync --locked --python 3.12
-uv run --locked python -m unittest discover -s tests
-uv build
-CUBRID_DATABASE=django_smoke CUBRID_PASSWORD='' uv run --locked python tests/live_smoke.py
+make install       # uv sync --locked --python 3.12
+make test          # offline unit tests
+make build         # uv build
+make live-smoke CUBRID_DATABASE=django_smoke CUBRID_PASSWORD=
 ```
 
 The last command needs an empty, disposable CUBRID database; see CONTRIBUTING.md
