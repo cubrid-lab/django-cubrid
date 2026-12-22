@@ -919,6 +919,39 @@ def check_flush_cross_owner_key():
             cursor.execute(f"DROP USER {owner}")
 
 
+def check_introspection_cross_owner_key():
+    """A key into another owner's same-named table isn't reported as a local relation."""
+    from io import StringIO
+
+    owner = f"django_other_{uuid4().hex[:8]}"
+    a, b = "smoke_xowner_a", "smoke_xowner_b"
+    with connection.cursor() as cursor:
+        cursor.execute(f"CREATE USER {owner}")
+        try:
+            cursor.execute(f"CREATE TABLE {owner}.{b} (id INT PRIMARY KEY)")
+            # The connected user's own table with the same name, which the key does
+            # not reference.
+            cursor.execute(f"CREATE TABLE {b} (id INT PRIMARY KEY)")
+            cursor.execute(
+                f"CREATE TABLE {a} (id INT PRIMARY KEY, b_id INT, CONSTRAINT fk_xowner_b "
+                f"FOREIGN KEY (b_id) REFERENCES {owner}.{b} (id))"
+            )
+            introspection = connection.introspection
+            relations = introspection.get_relations(cursor, a)
+            assert relations == {}, relations
+            constraints = introspection.get_constraints(cursor, a)
+            by_name = {name.lower(): c for name, c in constraints.items()}
+            assert by_name["fk_xowner_b"]["foreign_key"] == (f"{owner}.{b}", "id"), by_name
+            out = StringIO()
+            call_command("inspectdb", a, stdout=out)
+            assert "ForeignKey" not in out.getvalue(), out.getvalue()
+            assert "b_id = models.IntegerField(" in out.getvalue(), out.getvalue()
+        finally:
+            cursor.execute(f"DROP TABLE IF EXISTS {a}, {b}")
+            cursor.execute(f"DROP TABLE IF EXISTS {owner}.{b}")
+            cursor.execute(f"DROP USER {owner}")
+
+
 def check_mixed_case_identifiers():
     """Mixed-case db_table and db_column: migrate, introspect, query, flush, reverse."""
     from django.db.models import Count
@@ -1188,6 +1221,7 @@ def main():
         check_relations()
         check_owner_isolation(Writer)
         check_flush_cross_owner_key()
+        check_introspection_cross_owner_key()
         check_iexact_expressions(Writer)
         check_mixed_case_identifiers()
         check_non_pk_foreign_key()
