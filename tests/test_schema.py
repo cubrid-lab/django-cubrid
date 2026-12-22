@@ -479,9 +479,9 @@ class CompositeForeignKeyTests(TestCase):
         self.assertEqual(
             self.introspect("_foreign_keys", "cc"),
             [
-                ("fk_cc_pp", "x", "pp", "a"),
-                ("fk_cc_pp", "y", "pp", "b"),
-                ("fk_cc_w", "w", "writer", "id"),
+                ("fk_cc_pp", "x", "pp", "a", False),
+                ("fk_cc_pp", "y", "pp", "b", False),
+                ("fk_cc_w", "w", "writer", "id", False),
             ],
         )
 
@@ -559,6 +559,53 @@ class SqlFlushTests(TestCase):
 
     def test_cascade_with_no_tables_does_nothing(self):
         self.assertEqual(self.sql_flush([], allow_cascade=True), ([], False))
+
+
+class CrossOwnerForeignKeyTests(CompositeForeignKeyTests):
+    """A key into another owner's table isn't a relation, and keeps its owner."""
+
+    # "note" has a key into its own owner's "writer" and one into another owner's
+    # "writer"; the driver may also report a key without owners.
+    schema_rows = [
+        ["dba.writer", "id", "dba.note", "w", 1, 1, 1, "fk_note_w", "pk_writer_id"],
+        ["other.writer", "id", "dba.note", "o", 1, 1, 1, "fk_note_o", "pk_writer_id"],
+        ["writer", "id", "note", "u", 1, 1, 1, "fk_note_u", "pk_writer_id"],
+    ]
+    index_rows = [
+        ("fk_note_o", "NO", "NO", "YES", "o", "ASC"),
+        ("fk_note_u", "NO", "NO", "YES", "u", "ASC"),
+        ("fk_note_w", "NO", "NO", "YES", "w", "ASC"),
+    ]
+
+    def test_foreign_keys_come_in_key_order(self):
+        self.assertEqual(
+            self.introspect("_foreign_keys", "note"),
+            [
+                ("fk_note_o", "o", "other.writer", "id", True),
+                ("fk_note_u", "u", "writer", "id", False),
+                ("fk_note_w", "w", "writer", "id", False),
+            ],
+        )
+
+    def test_composite_key_reports_all_columns(self):
+        constraints = self.introspect("get_constraints", FakeCursor(self.index_rows), "note")
+        self.assertEqual(constraints["fk_note_o"]["foreign_key"], ("other.writer", "id"))
+        self.assertEqual(constraints["fk_note_u"]["foreign_key"], ("writer", "id"))
+        self.assertEqual(constraints["fk_note_w"]["foreign_key"], ("writer", "id"))
+
+    def test_relations_map_each_column_to_its_target(self):
+        self.assertEqual(
+            self.introspect("get_relations", None, "note"),
+            {"u": ("id", "writer"), "w": ("id", "writer")},
+        )
+
+    def test_owners_fold_like_identifiers(self):
+        # CUBRID folds only ASCII letters, so "ÈDBA" and "Èdba" are the same owner.
+        rows = [["ÈDBA.writer", "id", "Èdba.note", "w", 1, 1, 1, "fk_note_w", "pk_writer_id"]]
+        with mock.patch.object(self, "schema_rows", rows):
+            self.assertEqual(
+                self.introspect("get_relations", None, "note"), {"w": ("id", "writer")}
+            )
 
 
 class ForeignKeyEdgeOwnerTests(TestCase):
@@ -700,8 +747,10 @@ class FlushForeignKeyOwnerTests(TestCase):
             statements = connection.ops.sql_flush(no_style(), ["a"], allow_cascade=True)
         self.assertEqual(statements, ['DELETE FROM "b"', 'DELETE FROM "a"'])
 
-    def test_foreign_keys_still_report_the_bare_referenced_table(self):
+    def test_foreign_keys_keep_another_owners_referenced_table_qualified(self):
         introspection = connections["default"].introspection
         _, driver_patch = self.patched()
         with driver_patch:
-            self.assertEqual(introspection._foreign_keys("a"), [("fk_a_b", "b_id", "b", "id")])
+            self.assertEqual(
+                introspection._foreign_keys("a"), [("fk_a_b", "b_id", "other.b", "id", True)]
+            )

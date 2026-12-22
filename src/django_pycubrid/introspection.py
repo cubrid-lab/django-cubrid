@@ -156,9 +156,14 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
     def get_relations(
         self, cursor: CursorWrapper | None, table_name: str
     ) -> dict[str, tuple[str, str]]:
+        # A Django model can't refer to another owner's table, so a key into one is
+        # no relation; inspectdb then makes the column a plain field.
         return {
             column: (target_column, target_table)
-            for _, column, target_table, target_column in self._foreign_keys(table_name)
+            for _, column, target_table, target_column, other_owner in self._foreign_keys(
+                table_name
+            )
+            if not other_owner
         }
 
     def get_constraints(
@@ -178,7 +183,7 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         # A foreign key over several columns has one schema info row per column, in
         # key order; keep them all.
         foreign_keys: dict[str, list[tuple[str, str, str]]] = {}
-        for name, column, target_table, target_column in self._foreign_keys(table_name):
+        for name, column, target_table, target_column, _ in self._foreign_keys(table_name):
             foreign_keys.setdefault(name, []).append((column, target_table, target_column))
         constraints: dict[str, dict[str, Any]] = {}
         foreign_indexes: set[str] = set()
@@ -297,12 +302,28 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
             for table, column, target in keys
         ]
 
-    def _foreign_keys(self, table_name: str) -> list[tuple[str, str, str, str]]:
-        """(constraint name, column, referenced table, referenced column) for each key."""
-        return [
-            (row[7], row[3], _unqualified(row[0]), row[1])
-            for row in self._imported_key_rows(table_name)
-        ]
+    def _foreign_keys(self, table_name: str) -> list[tuple[str, str, str, str, bool]]:
+        """(constraint name, column, referenced table, referenced column, other owner).
+
+        The referenced table is the bare name, as Django names tables, unless it belongs
+        to another owner than the referencing table: then it is owner.table, so it never
+        names the connected user's table of the same name, and other owner is True.
+        """
+        keys = []
+        for row in self._imported_key_rows(table_name):
+            target, owner, local_owner = _unqualified(row[0]), _owner(row[0]), _owner(row[2])
+            # A key the driver reports without an owner on either side counts as local.
+            other_owner = owner is not None and local_owner is not None and owner != local_owner
+            keys.append(
+                (
+                    row[7],
+                    row[3],
+                    f"{owner}.{target}" if other_owner else target,
+                    row[1],
+                    other_owner,
+                )
+            )
+        return keys
 
     def _foreign_key_targets(self, table_name: str) -> list[tuple[str, str]]:
         """(column, referenced table, owner-qualified when known) for each key column."""
