@@ -169,6 +169,12 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
     def get_constraints(
         self, cursor: CursorWrapper | None, table_name: str
     ) -> dict[str, dict[str, Any]]:
+        # A foreign key over several columns has one schema info row per column, in
+        # key order; keep them all. Read them first: they may run their own query,
+        # which shouldn't come between the index query and its fetch.
+        foreign_keys: dict[str, list[tuple[str, str, str]]] = {}
+        for name, column, target_table, target_column, _ in self._foreign_keys(table_name):
+            foreign_keys.setdefault(name, []).append((column, target_table, target_column))
         cursor = cast(CursorWrapper, cursor)
         cursor.execute(
             "SELECT i.index_name, i.is_unique, i.is_primary_key, i.is_foreign_key, "
@@ -180,11 +186,6 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
             "ORDER BY i.index_name, k.key_order",
             [self.identifier_converter(table_name)],
         )
-        # A foreign key over several columns has one schema info row per column, in
-        # key order; keep them all.
-        foreign_keys: dict[str, list[tuple[str, str, str]]] = {}
-        for name, column, target_table, target_column, _ in self._foreign_keys(table_name):
-            foreign_keys.setdefault(name, []).append((column, target_table, target_column))
         constraints: dict[str, dict[str, Any]] = {}
         foreign_indexes: set[str] = set()
         for name, unique, primary, foreign, column, order in cursor.fetchall():
