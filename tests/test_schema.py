@@ -618,7 +618,14 @@ class CrossOwnerForeignKeyTests(ImportedKeysMixin, TestCase):
             self.assertEqual(
                 self.introspect("get_relations", None, "note"), {"w": ("id", "writer")}
             )
-        owner.assert_called_once_with()
+            index_rows = [
+                ("fk_note_o", "NO", "NO", "YES", "o", "ASC"),
+                ("fk_note_w", "NO", "NO", "YES", "w", "ASC"),
+            ]
+            constraints = self.introspect("get_constraints", FakeCursor(index_rows), "note")
+        self.assertEqual(constraints["fk_note_o"]["foreign_key"], ("other.writer", "id"))
+        self.assertEqual(constraints["fk_note_w"]["foreign_key"], ("writer", "id"))
+        self.assertEqual(owner.call_count, 2)
 
     def test_owners_fold_like_identifiers(self):
         # CUBRID folds only ASCII letters: "ÈDBA" and "Èdba" are the same owner, but
