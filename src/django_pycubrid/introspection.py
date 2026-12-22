@@ -156,14 +156,25 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
     def get_relations(
         self, cursor: CursorWrapper | None, table_name: str
     ) -> dict[str, tuple[str, str]]:
+        # A Django model can't refer to another owner's table, so a key into one is
+        # no relation; inspectdb then makes the column a plain field.
         return {
             column: (target_column, target_table)
-            for _, column, target_table, target_column in self._foreign_keys(table_name)
+            for _, column, target_table, target_column, other_owner in self._foreign_keys(
+                table_name
+            )
+            if not other_owner
         }
 
     def get_constraints(
         self, cursor: CursorWrapper | None, table_name: str
     ) -> dict[str, dict[str, Any]]:
+        # A foreign key over several columns has one schema info row per column, in
+        # key order; keep them all. Read them first: they may run their own query,
+        # which shouldn't come between the index query and its fetch.
+        foreign_keys: dict[str, list[tuple[str, str, str]]] = {}
+        for name, column, target_table, target_column, _ in self._foreign_keys(table_name):
+            foreign_keys.setdefault(name, []).append((column, target_table, target_column))
         cursor = cast(CursorWrapper, cursor)
         cursor.execute(
             "SELECT i.index_name, i.is_unique, i.is_primary_key, i.is_foreign_key, "
@@ -175,11 +186,6 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
             "ORDER BY i.index_name, k.key_order",
             [self.identifier_converter(table_name)],
         )
-        # A foreign key over several columns has one schema info row per column, in
-        # key order; keep them all.
-        foreign_keys: dict[str, list[tuple[str, str, str]]] = {}
-        for name, column, target_table, target_column in self._foreign_keys(table_name):
-            foreign_keys.setdefault(name, []).append((column, target_table, target_column))
         constraints: dict[str, dict[str, Any]] = {}
         foreign_indexes: set[str] = set()
         for name, unique, primary, foreign, column, order in cursor.fetchall():
@@ -297,12 +303,40 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
             for table, column, target in keys
         ]
 
-    def _foreign_keys(self, table_name: str) -> list[tuple[str, str, str, str]]:
-        """(constraint name, column, referenced table, referenced column) for each key."""
-        return [
-            (row[7], row[3], _unqualified(row[0]), row[1])
-            for row in self._imported_key_rows(table_name)
-        ]
+    def _foreign_keys(self, table_name: str) -> list[tuple[str, str, str, str, bool]]:
+        """(constraint name, column, referenced table, referenced column, other owner).
+
+        The referenced table is the bare name, as Django names tables, unless it belongs
+        to another owner than the referencing table: then it is owner.table, so it never
+        names the connected user's table of the same name, and other owner is True.
+        """
+        keys = []
+        current_owner: str | None = None
+        for row in self._imported_key_rows(table_name):
+            target, owner, local_owner = _unqualified(row[0]), _owner(row[0]), _owner(row[2])
+            # The driver may name the referencing table without its owner, which is the
+            # connected user's; a referenced table named without one counts as local.
+            if owner is not None and local_owner is None:
+                if current_owner is None:
+                    current_owner = self._current_owner()
+                local_owner = current_owner
+            other_owner = owner is not None and owner != local_owner
+            keys.append(
+                (
+                    row[7],
+                    row[3],
+                    f"{owner}.{target}" if other_owner else target,
+                    row[1],
+                    other_owner,
+                )
+            )
+        return keys
+
+    def _current_owner(self) -> str:
+        """The connected user's name as the catalog stores owners."""
+        with self.connection.cursor() as cursor:
+            cursor.execute("SELECT CURRENT_USER")
+            return fold_identifier(cursor.fetchone()[0])
 
     def _foreign_key_targets(self, table_name: str) -> list[tuple[str, str]]:
         """(column, referenced table, owner-qualified when known) for each key column."""

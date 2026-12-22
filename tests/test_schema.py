@@ -447,7 +447,23 @@ class FakeCursor:
         return self.rows
 
 
-class CompositeForeignKeyTests(TestCase):
+class ImportedKeysMixin:
+    """Runs introspection against the driver's IMPORTED_KEYS rows in schema_rows."""
+
+    schema_rows: list[list[object]]
+
+    def introspect(self, method, *args):
+        connection = connections["default"]
+        driver = mock.Mock()
+        driver.fetch_schema_info.return_value = self.schema_rows
+        with (
+            mock.patch.object(connection, "ensure_connection"),
+            mock.patch.object(connection, "connection", driver),
+        ):
+            return getattr(connection.introspection, method)(*args)
+
+
+class CompositeForeignKeyTests(ImportedKeysMixin, TestCase):
     """get_constraints keeps every column of a multi-column foreign key."""
 
     # PKTABLE_NAME, PKCOLUMN_NAME, FKTABLE_NAME, FKCOLUMN_NAME, KEY_SEQ, UPDATE_RULE,
@@ -465,23 +481,13 @@ class CompositeForeignKeyTests(TestCase):
         ("pk_cc_id", "YES", "YES", "NO", "id", "ASC"),
     ]
 
-    def introspect(self, method, *args):
-        connection = connections["default"]
-        driver = mock.Mock()
-        driver.fetch_schema_info.return_value = self.schema_rows
-        with (
-            mock.patch.object(connection, "ensure_connection"),
-            mock.patch.object(connection, "connection", driver),
-        ):
-            return getattr(connection.introspection, method)(*args)
-
     def test_foreign_keys_come_in_key_order(self):
         self.assertEqual(
             self.introspect("_foreign_keys", "cc"),
             [
-                ("fk_cc_pp", "x", "pp", "a"),
-                ("fk_cc_pp", "y", "pp", "b"),
-                ("fk_cc_w", "w", "writer", "id"),
+                ("fk_cc_pp", "x", "pp", "a", False),
+                ("fk_cc_pp", "y", "pp", "b", False),
+                ("fk_cc_w", "w", "writer", "id", False),
             ],
         )
 
@@ -559,6 +565,85 @@ class SqlFlushTests(TestCase):
 
     def test_cascade_with_no_tables_does_nothing(self):
         self.assertEqual(self.sql_flush([], allow_cascade=True), ([], False))
+
+
+class CrossOwnerForeignKeyTests(ImportedKeysMixin, TestCase):
+    """A key into another owner's table isn't a relation, and keeps its owner."""
+
+    # "note" has a key into its own owner's "writer" and one into another owner's
+    # "writer"; the driver may also report a key without owners.
+    schema_rows = [
+        ["dba.writer", "id", "dba.note", "w", 1, 1, 1, "fk_note_w", "pk_writer_id"],
+        ["other.writer", "id", "dba.note", "o", 1, 1, 1, "fk_note_o", "pk_writer_id"],
+        ["writer", "id", "note", "u", 1, 1, 1, "fk_note_u", "pk_writer_id"],
+    ]
+    index_rows = [
+        ("fk_note_o", "NO", "NO", "YES", "o", "ASC"),
+        ("fk_note_u", "NO", "NO", "YES", "u", "ASC"),
+        ("fk_note_w", "NO", "NO", "YES", "w", "ASC"),
+    ]
+
+    def test_foreign_keys_mark_another_owners_table(self):
+        self.assertEqual(
+            self.introspect("_foreign_keys", "note"),
+            [
+                ("fk_note_o", "o", "other.writer", "id", True),
+                ("fk_note_u", "u", "writer", "id", False),
+                ("fk_note_w", "w", "writer", "id", False),
+            ],
+        )
+
+    def test_constraints_name_another_owners_table_with_its_owner(self):
+        constraints = self.introspect("get_constraints", FakeCursor(self.index_rows), "note")
+        self.assertEqual(constraints["fk_note_o"]["foreign_key"], ("other.writer", "id"))
+        self.assertEqual(constraints["fk_note_u"]["foreign_key"], ("writer", "id"))
+        self.assertEqual(constraints["fk_note_w"]["foreign_key"], ("writer", "id"))
+
+    def test_relations_leave_out_another_owners_table(self):
+        self.assertEqual(
+            self.introspect("get_relations", None, "note"),
+            {"u": ("id", "writer"), "w": ("id", "writer")},
+        )
+
+    def test_unqualified_referencing_table_belongs_to_the_connected_user(self):
+        rows = [
+            ["DBA.writer", "id", "note", "w", 1, 1, 1, "fk_note_w", "pk_writer_id"],
+            ["other.writer", "id", "note", "o", 1, 1, 1, "fk_note_o", "pk_writer_id"],
+        ]
+        introspection = connections["default"].introspection
+        with (
+            mock.patch.object(self, "schema_rows", rows),
+            mock.patch.object(introspection, "_current_owner", return_value="dba") as owner,
+        ):
+            self.assertEqual(
+                self.introspect("get_relations", None, "note"), {"w": ("id", "writer")}
+            )
+            index_rows = [
+                ("fk_note_o", "NO", "NO", "YES", "o", "ASC"),
+                ("fk_note_w", "NO", "NO", "YES", "w", "ASC"),
+            ]
+            constraints = self.introspect("get_constraints", FakeCursor(index_rows), "note")
+        self.assertEqual(constraints["fk_note_o"]["foreign_key"], ("other.writer", "id"))
+        self.assertEqual(constraints["fk_note_w"]["foreign_key"], ("writer", "id"))
+        self.assertEqual(owner.call_count, 2)
+
+    def test_owners_fold_like_identifiers(self):
+        # CUBRID folds only ASCII letters: "ÈDBA" and "Èdba" are the same owner, but
+        # "èdba" is another one.
+        rows = [
+            ["ÈDBA.writer", "id", "Èdba.note", "w", 1, 1, 1, "fk_note_w", "pk_writer_id"],
+            ["èdba.writer", "id", "Èdba.note", "o", 1, 1, 1, "fk_note_o", "pk_writer_id"],
+            ["OTHER.writer", "id", "Èdba.note", "x", 1, 1, 1, "fk_note_x", "pk_writer_id"],
+        ]
+        with mock.patch.object(self, "schema_rows", rows):
+            self.assertEqual(
+                self.introspect("_foreign_keys", "note"),
+                [
+                    ("fk_note_o", "o", "èdba.writer", "id", True),
+                    ("fk_note_w", "w", "writer", "id", False),
+                    ("fk_note_x", "x", "other.writer", "id", True),
+                ],
+            )
 
 
 class ForeignKeyEdgeOwnerTests(TestCase):
@@ -700,8 +785,10 @@ class FlushForeignKeyOwnerTests(TestCase):
             statements = connection.ops.sql_flush(no_style(), ["a"], allow_cascade=True)
         self.assertEqual(statements, ['DELETE FROM "b"', 'DELETE FROM "a"'])
 
-    def test_foreign_keys_still_report_the_bare_referenced_table(self):
+    def test_foreign_keys_keep_another_owners_referenced_table_qualified(self):
         introspection = connections["default"].introspection
         _, driver_patch = self.patched()
         with driver_patch:
-            self.assertEqual(introspection._foreign_keys("a"), [("fk_a_b", "b_id", "b", "id")])
+            self.assertEqual(
+                introspection._foreign_keys("a"), [("fk_a_b", "b_id", "other.b", "id", True)]
+            )
