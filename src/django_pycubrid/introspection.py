@@ -310,11 +310,16 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         names the connected user's table of the same name, and other owner is True.
         """
         keys = []
+        current_owner: str | None = None
         for row in self._imported_key_rows(table_name):
             target, owner, local_owner = _unqualified(row[0]), _owner(row[0]), _owner(row[2])
-            # The server names both tables with their owner, or neither (before 11.2); a
-            # key reported without an owner on either side counts as local, as before.
-            other_owner = owner is not None and local_owner is not None and owner != local_owner
+            # The driver may name the referencing table without its owner, which is the
+            # connected user's; a referenced table named without one counts as local.
+            if owner is not None and local_owner is None:
+                if current_owner is None:
+                    current_owner = self._current_owner()
+                local_owner = current_owner
+            other_owner = owner is not None and owner != local_owner
             keys.append(
                 (
                     row[7],
@@ -325,6 +330,12 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
                 )
             )
         return keys
+
+    def _current_owner(self) -> str:
+        """The connected user's name as the catalog stores owners."""
+        with self.connection.cursor() as cursor:
+            cursor.execute("SELECT CURRENT_USER")
+            return fold_identifier(cursor.fetchone()[0])
 
     def _foreign_key_targets(self, table_name: str) -> list[tuple[str, str]]:
         """(column, referenced table, owner-qualified when known) for each key column."""

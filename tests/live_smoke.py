@@ -938,7 +938,7 @@ def check_introspection_cross_owner_key():
             )
             introspection = connection.introspection
             relations = introspection.get_relations(cursor, a)
-            assert relations == {}, relations
+            assert relations == {}, (relations, introspection._imported_key_rows(a))
             constraints = introspection.get_constraints(cursor, a)
             by_name = {name.lower(): c for name, c in constraints.items()}
             assert by_name["fk_xowner_b"]["foreign_key"] == (f"{owner}.{b}", "id"), by_name

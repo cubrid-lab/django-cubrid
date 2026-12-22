@@ -605,6 +605,21 @@ class CrossOwnerForeignKeyTests(ImportedKeysMixin, TestCase):
             {"u": ("id", "writer"), "w": ("id", "writer")},
         )
 
+    def test_unqualified_referencing_table_belongs_to_the_connected_user(self):
+        rows = [
+            ["DBA.writer", "id", "note", "w", 1, 1, 1, "fk_note_w", "pk_writer_id"],
+            ["other.writer", "id", "note", "o", 1, 1, 1, "fk_note_o", "pk_writer_id"],
+        ]
+        introspection = connections["default"].introspection
+        with (
+            mock.patch.object(self, "schema_rows", rows),
+            mock.patch.object(introspection, "_current_owner", return_value="dba") as owner,
+        ):
+            self.assertEqual(
+                self.introspect("get_relations", None, "note"), {"w": ("id", "writer")}
+            )
+        owner.assert_called_once_with()
+
     def test_owners_fold_like_identifiers(self):
         # CUBRID folds only ASCII letters: "ÈDBA" and "Èdba" are the same owner, but
         # "èdba" is another one.
