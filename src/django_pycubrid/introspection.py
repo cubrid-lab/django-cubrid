@@ -312,7 +312,8 @@ class DatabaseIntrospection(BaseDatabaseIntrospection):
         keys = []
         for row in self._imported_key_rows(table_name):
             target, owner, local_owner = _unqualified(row[0]), _owner(row[0]), _owner(row[2])
-            # A key the driver reports without an owner on either side counts as local.
+            # The server names both tables with their owner, or neither (before 11.2); a
+            # key reported without an owner on either side counts as local, as before.
             other_owner = owner is not None and local_owner is not None and owner != local_owner
             keys.append(
                 (

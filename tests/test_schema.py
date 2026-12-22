@@ -447,7 +447,23 @@ class FakeCursor:
         return self.rows
 
 
-class CompositeForeignKeyTests(TestCase):
+class ImportedKeysMixin:
+    """Runs introspection against the driver's IMPORTED_KEYS rows in schema_rows."""
+
+    schema_rows: list[list[object]]
+
+    def introspect(self, method, *args):
+        connection = connections["default"]
+        driver = mock.Mock()
+        driver.fetch_schema_info.return_value = self.schema_rows
+        with (
+            mock.patch.object(connection, "ensure_connection"),
+            mock.patch.object(connection, "connection", driver),
+        ):
+            return getattr(connection.introspection, method)(*args)
+
+
+class CompositeForeignKeyTests(ImportedKeysMixin, TestCase):
     """get_constraints keeps every column of a multi-column foreign key."""
 
     # PKTABLE_NAME, PKCOLUMN_NAME, FKTABLE_NAME, FKCOLUMN_NAME, KEY_SEQ, UPDATE_RULE,
@@ -464,16 +480,6 @@ class CompositeForeignKeyTests(TestCase):
         ("fk_cc_w", "NO", "NO", "YES", "w", "ASC"),
         ("pk_cc_id", "YES", "YES", "NO", "id", "ASC"),
     ]
-
-    def introspect(self, method, *args):
-        connection = connections["default"]
-        driver = mock.Mock()
-        driver.fetch_schema_info.return_value = self.schema_rows
-        with (
-            mock.patch.object(connection, "ensure_connection"),
-            mock.patch.object(connection, "connection", driver),
-        ):
-            return getattr(connection.introspection, method)(*args)
 
     def test_foreign_keys_come_in_key_order(self):
         self.assertEqual(
@@ -561,7 +567,7 @@ class SqlFlushTests(TestCase):
         self.assertEqual(self.sql_flush([], allow_cascade=True), ([], False))
 
 
-class CrossOwnerForeignKeyTests(CompositeForeignKeyTests):
+class CrossOwnerForeignKeyTests(ImportedKeysMixin, TestCase):
     """A key into another owner's table isn't a relation, and keeps its owner."""
 
     # "note" has a key into its own owner's "writer" and one into another owner's
@@ -577,7 +583,7 @@ class CrossOwnerForeignKeyTests(CompositeForeignKeyTests):
         ("fk_note_w", "NO", "NO", "YES", "w", "ASC"),
     ]
 
-    def test_foreign_keys_come_in_key_order(self):
+    def test_foreign_keys_mark_another_owners_table(self):
         self.assertEqual(
             self.introspect("_foreign_keys", "note"),
             [
@@ -587,24 +593,34 @@ class CrossOwnerForeignKeyTests(CompositeForeignKeyTests):
             ],
         )
 
-    def test_composite_key_reports_all_columns(self):
+    def test_constraints_name_another_owners_table_with_its_owner(self):
         constraints = self.introspect("get_constraints", FakeCursor(self.index_rows), "note")
         self.assertEqual(constraints["fk_note_o"]["foreign_key"], ("other.writer", "id"))
         self.assertEqual(constraints["fk_note_u"]["foreign_key"], ("writer", "id"))
         self.assertEqual(constraints["fk_note_w"]["foreign_key"], ("writer", "id"))
 
-    def test_relations_map_each_column_to_its_target(self):
+    def test_relations_leave_out_another_owners_table(self):
         self.assertEqual(
             self.introspect("get_relations", None, "note"),
             {"u": ("id", "writer"), "w": ("id", "writer")},
         )
 
     def test_owners_fold_like_identifiers(self):
-        # CUBRID folds only ASCII letters, so "ÈDBA" and "Èdba" are the same owner.
-        rows = [["ÈDBA.writer", "id", "Èdba.note", "w", 1, 1, 1, "fk_note_w", "pk_writer_id"]]
+        # CUBRID folds only ASCII letters: "ÈDBA" and "Èdba" are the same owner, but
+        # "èdba" is another one.
+        rows = [
+            ["ÈDBA.writer", "id", "Èdba.note", "w", 1, 1, 1, "fk_note_w", "pk_writer_id"],
+            ["èdba.writer", "id", "Èdba.note", "o", 1, 1, 1, "fk_note_o", "pk_writer_id"],
+            ["OTHER.writer", "id", "Èdba.note", "x", 1, 1, 1, "fk_note_x", "pk_writer_id"],
+        ]
         with mock.patch.object(self, "schema_rows", rows):
             self.assertEqual(
-                self.introspect("get_relations", None, "note"), {"w": ("id", "writer")}
+                self.introspect("_foreign_keys", "note"),
+                [
+                    ("fk_note_o", "o", "èdba.writer", "id", True),
+                    ("fk_note_w", "w", "writer", "id", False),
+                    ("fk_note_x", "x", "other.writer", "id", True),
+                ],
             )
 
 

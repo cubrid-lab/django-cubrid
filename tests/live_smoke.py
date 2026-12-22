@@ -944,8 +944,9 @@ def check_introspection_cross_owner_key():
             assert by_name["fk_xowner_b"]["foreign_key"] == (f"{owner}.{b}", "id"), by_name
             out = StringIO()
             call_command("inspectdb", a, stdout=out)
-            assert "ForeignKey" not in out.getvalue(), out.getvalue()
-            assert "b_id = models.IntegerField(" in out.getvalue(), out.getvalue()
+            # inspectdb's header mentions ForeignKey; look at the column's own line.
+            (line,) = [line for line in out.getvalue().splitlines() if "b_id =" in line]
+            assert line.strip().startswith("b_id = models.IntegerField("), out.getvalue()
         finally:
             cursor.execute(f"DROP TABLE IF EXISTS {a}, {b}")
             cursor.execute(f"DROP TABLE IF EXISTS {owner}.{b}")
