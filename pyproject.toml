@@ -25,9 +25,9 @@ test = [
     "pytest>=8.4,<10",
 ]
 dev = [
-    "ruff==0.17.7",
+    "ruff==0.17.8",
     # mypy matches pycubrid's pin; django-stubs follows the supported Django series.
-    "mypy==2.4.1",
+    "mypy==2.5.0",
     "django-stubs==5.2.9",
     {include-group = "test"},
 ]
