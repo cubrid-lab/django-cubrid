@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from django.core.exceptions import ImproperlyConfigured
 from django.db.backends.base.client import BaseDatabaseClient
 
 
@@ -21,8 +22,13 @@ class DatabaseClient(BaseDatabaseClient):
     def settings_to_cmd_args_env(
         cls, settings_dict: dict[str, Any], parameters: Iterable[str]
     ) -> tuple[list[str], dict[str, str] | None]:
+        name = settings_dict.get("NAME")
+        if not name or not str(name).strip():
+            raise ImproperlyConfigured(
+                "DATABASES['NAME'] is empty or missing; set a database name before running dbshell."
+            )
         user = settings_dict["USER"] or "dba"
         host = settings_dict["HOST"] or "localhost"
-        args = [cls.executable_name, "-C", "-u", user, f"{settings_dict['NAME']}@{host}"]
+        args = [cls.executable_name, "-C", "-u", user, f"{name}@{host}"]
         args.extend(parameters)
         return args, None
