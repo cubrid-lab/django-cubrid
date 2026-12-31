@@ -24,7 +24,7 @@ from django.db.models.expressions import (
     RawSQL,
     When,
 )
-from django.db.models.functions.math import Random
+from django.db.models.functions.math import Ceil, Log, Random
 from django.db.models.lookups import Exact, Lookup
 from django.db.models.sql.where import WhereNode
 from django.utils import timezone
@@ -244,6 +244,26 @@ def random_as_cubrid(
 
 
 setattr(Random, "as_cubrid", random_as_cubrid)
+
+
+def ceil_as_cubrid(
+    self: Ceil, compiler: Any, connection: BaseDatabaseWrapper
+) -> tuple[str, list[Any]]:
+    """Compile ``Ceil()`` to CUBRID's ``CEIL()`` instead of ``CEILING()``."""
+    return self.as_sql(compiler, connection, function="CEIL")
+
+
+def log_as_cubrid(
+    self: Log, compiler: Any, connection: BaseDatabaseWrapper
+) -> tuple[str, list[Any]]:
+    """Compile ``Log(base, value)`` to ``(LN(value) / LN(base))`` for CUBRID."""
+    base_sql, base_params = compiler.compile(self.source_expressions[0])
+    value_sql, value_params = compiler.compile(self.source_expressions[1])
+    return f"(LN({value_sql}) / LN({base_sql}))", [*value_params, *base_params]
+
+
+setattr(Ceil, "as_cubrid", ceil_as_cubrid)
+setattr(Log, "as_cubrid", log_as_cubrid)
 
 
 class DatabaseOperations(BaseDatabaseOperations):

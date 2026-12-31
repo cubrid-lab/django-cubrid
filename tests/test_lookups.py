@@ -157,3 +157,36 @@ class RandomFunctionTests(TestCase):
         sql, params = Entry.objects.order_by("?").query.get_compiler("default").as_sql()
         self.assertIn("ORDER BY DRANDOM()", sql)
         self.assertEqual(list(params), [])
+
+
+class MathFunctionTests(TestCase):
+    def test_ceil_annotation_and_transform_compile_to_ceil(self):
+        from django.db.models import IntegerField
+        from django.db.models.functions.math import Ceil
+
+        sql, params = Entry.objects.annotate(c=Ceil("count")).query.get_compiler("default").as_sql()
+        self.assertIn('CEIL("lookup_sql_entry"."count")', sql)
+        self.assertNotIn("CEILING(", sql)
+        self.assertEqual(list(params), [])
+
+        IntegerField.register_lookup(Ceil)
+        try:
+            where, wparams = where_sql(Entry.objects.filter(count__ceil=3))
+        finally:
+            IntegerField._unregister_lookup(Ceil)
+        self.assertIn('CEIL("lookup_sql_entry"."count")', where)
+        self.assertNotIn("CEILING(", where)
+        self.assertEqual(list(wparams), [3])
+
+    def test_log_compiles_with_ln_and_preserves_param_order(self):
+        from django.db.models import Value
+        from django.db.models.functions.math import Log
+
+        sql, params = (
+            Entry.objects.annotate(lg=Log(Value(2), Value(8)))
+            .query.get_compiler("default")
+            .as_sql()
+        )
+        self.assertIn("(LN(%s) / LN(%s))", sql)
+        self.assertNotIn("LOG(", sql)
+        self.assertEqual(list(params), [8, 2])
