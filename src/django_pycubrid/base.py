@@ -186,12 +186,13 @@ class DatabaseWrapper(BaseDatabaseWrapper):
 
     def get_connection_params(self) -> dict[str, Any]:
         settings = self.settings_dict
-        if not settings["NAME"]:
+        name = settings["NAME"]
+        if not name or (isinstance(name, str) and not name.strip()):
             raise ImproperlyConfigured(f"Set DATABASES[{self.alias!r}]['NAME'].")
         return {
             "host": settings["HOST"] or "localhost",
             "port": int(settings["PORT"] or 33000),
-            "database": settings["NAME"],
+            "database": name,
             "user": settings["USER"] or "dba",
             "password": settings["PASSWORD"],
             **settings["OPTIONS"],

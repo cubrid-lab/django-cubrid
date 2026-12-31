@@ -86,6 +86,31 @@ class ConnectionSettingsTests(TestCase):
         connect.assert_not_called()
         self.assertIsNone(wrapper.connection)
 
+    def test_whitespace_only_name_fails_before_any_network_io(self):
+        for name in ("   ", "\t"):
+            with self.subTest(NAME=repr(name)):
+                wrapper = make_wrapper(NAME=name)
+                with patch.object(pycubrid, "connect") as connect:
+                    with self.assertRaisesRegex(
+                        ImproperlyConfigured, rf"DATABASES\['{ALIAS}'\]\['NAME'\]"
+                    ):
+                        wrapper.ensure_connection()
+                connect.assert_not_called()
+                self.assertIsNone(wrapper.connection)
+
+    def test_nonblank_name_reaches_the_driver_unchanged(self):
+        wrapper = make_wrapper(NAME="order_data", OPTIONS={"connect_timeout": 5})
+        with patch.object(pycubrid, "connect", return_value=fake_driver_connection()) as connect:
+            wrapper.connect()
+        connect.assert_called_once_with(
+            host="localhost",
+            port=33000,
+            database="order_data",
+            user="dba",
+            password="",
+            connect_timeout=5,
+        )
+
     def test_driver_connection_error_becomes_django_operational_error(self):
         wrapper = make_wrapper(NAME="sample")
         failure = pycubrid.OperationalError("connection refused")
