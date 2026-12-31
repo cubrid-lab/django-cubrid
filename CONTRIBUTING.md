@@ -16,6 +16,19 @@ publish small community tasks separately, intended for human-led contributors.
 - The project uses no lifecycle labels and no automatic assignment. A maintainer
   assigns an issue by hand when someone takes it.
 
+Once a task is explicitly open to outside contributors, people may work with
+or without AI assistance. Maintainers manage newcomer tasks. Autonomous agents
+must never interact with existing good first issues or other newcomer-reserved
+tasks, even with permission. This includes claiming, commenting, editing,
+assigning, relabeling, closing, implementing or submitting a PR. Agents may
+suggest new opportunities separately without taking ownership.
+
+Other autonomous work needs issue-specific maintainer permission within the
+bootstrap or explicitly opened scope, an accountable human operator and a
+verified GitHub assignee. Check for overlapping work and agree on acceptance
+criteria, exclusions and validation. Stop if scope, ownership, safety or evidence
+becomes uncertain. Agents cannot approve or merge changes.
+
 ## Development setup
 
 Use [uv](https://docs.astral.sh/uv/) 0.12.17 (the version the other CUBRID Lab
@@ -195,6 +208,34 @@ Keep that installed-wheel guarantee when you change the workflow.
 - Changes to CI workflows, dependencies or `uv.lock`, connection and transaction
   handling, and generated SQL need review by a maintainer other than the author.
   No one approves their own pull request, and required checks are not bypassed.
+
+### Preparing a focused change
+
+Check the current default branch (`main`) and related work before starting.
+Use that branch for review unless a maintainer approved a documented exception.
+Keep a change that depends on an unmerged PR local or draft and identify the
+prerequisite. Once it merges, rebase or rebuild on the updated target, check
+the resulting diff and rerun the checks on the final commit.
+
+For a suspected backend gap, distinguish the observed result from its proposed
+cause and try the closest supported Django or driver alternative. If it works,
+correct the issue and stop unnecessary work. Before a maintainer-directed
+implementation changes a stable public contract, runtime dependency or support
+commitment, record the user need, alternatives, maintenance cost and maintainer
+decision in the issue. Green CI alone cannot settle that decision.
+
+- Name the concrete effect in the title. Describe the before/after behavior,
+  rationale, scope, non-goals, dependencies and compatibility risks. Use
+  `Closes #N` when the linked issue's acceptance criteria are met.
+- For fixes, provide a minimal reproduction and a regression test, or explain
+  why that is impractical. Identify backend, driver or server limitations.
+  Record purpose, owner, local issue, evidence location and review or removal
+  trigger for temporary tools. Explain recurring CI costs for one-time tasks.
+- Before each push, run `make lint`, `make format-check`, `make typecheck` and
+  `make test`. Report actual commands, versions, results, failures and skipped
+  checks. Separate offline or mock results from live CUBRID evidence. Disclose
+  material agent help and what a human verified. Review the final CI results
+  and open findings. A stale or skipped review supplies no approval.
 
 ## Dependency updates
 
