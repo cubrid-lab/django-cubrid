@@ -23,9 +23,9 @@ tasks, even with permission. This includes claiming, commenting, editing,
 assigning, relabeling, closing, implementing or submitting a PR. Agents may
 suggest new opportunities separately without taking ownership.
 
-Other autonomous work needs issue-specific maintainer permission within the
-bootstrap or explicitly opened scope, an accountable human operator and a
-verified GitHub assignee. Check for overlapping work and agree on acceptance
+Other autonomous work needs an issue that a maintainer has explicitly opened
+(bootstrap tasks included), issue-specific maintainer permission, an accountable
+human operator and a verified GitHub assignee. Check for overlapping work and agree on acceptance
 criteria, exclusions and validation. Stop if scope, ownership, safety or evidence
 becomes uncertain. Agents cannot approve or merge changes.
 
@@ -192,7 +192,8 @@ Keep that installed-wheel guarantee when you change the workflow.
 
 ## Pull requests
 
-- One issue per pull request, linked with `Closes #N`.
+- One issue per pull request, linked with `Closes #N`, or with `Refs #N` when the
+  change does not meet all of the issue's acceptance criteria.
 - Titles follow Conventional Commits, as in the other CUBRID Lab projects:
   `type: description` or `type(scope): description`, where type is one of `feat`,
   `fix`, `docs`, `test`, `perf`, `refactor`, `ci`, `build`, `chore`, `style` or
