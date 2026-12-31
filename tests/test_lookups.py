@@ -142,3 +142,18 @@ class IExactValueTests(TestCase):
         ops = connections["default"].ops
         self.assertEqual(ops.prep_for_iexact_query("a_%\\b"), "a_%\\b")
         self.assertEqual(ops.prep_for_iexact_query(5), "5")
+
+
+class RandomFunctionTests(TestCase):
+    def test_random_compiles_to_drandom(self):
+        from django.db.models.functions.math import Random
+
+        sql, params = Entry.objects.annotate(r=Random()).query.get_compiler("default").as_sql()
+        self.assertIn("DRANDOM()", sql)
+        self.assertNotIn("RANDOM() AS", sql.replace("DRANDOM()", ""))
+        self.assertEqual(list(params), [])
+
+    def test_order_by_random_uses_per_row_function(self):
+        sql, params = Entry.objects.order_by("?").query.get_compiler("default").as_sql()
+        self.assertIn("ORDER BY DRANDOM()", sql)
+        self.assertEqual(list(params), [])

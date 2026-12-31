@@ -24,6 +24,7 @@ from django.db.models.expressions import (
     RawSQL,
     When,
 )
+from django.db.models.functions.math import Random
 from django.db.models.lookups import Exact, Lookup
 from django.db.models.sql.where import WhereNode
 from django.utils import timezone
@@ -233,6 +234,16 @@ def lookup_as_cubrid(
 # documents adding backend-specific SQL for its expressions and lookups. Lookup
 # subclasses inherit it; none of them define as_cubrid.
 setattr(Lookup, "as_cubrid", lookup_as_cubrid)
+
+
+def random_as_cubrid(
+    self: Random, compiler: Any, connection: BaseDatabaseWrapper
+) -> tuple[str, list[Any]]:
+    """Compile ``Random()`` to CUBRID's per-row float ``DRANDOM()`` (0.0..1.0)."""
+    return "DRANDOM()", []
+
+
+setattr(Random, "as_cubrid", random_as_cubrid)
 
 
 class DatabaseOperations(BaseDatabaseOperations):
