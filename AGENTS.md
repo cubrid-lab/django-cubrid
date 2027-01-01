@@ -119,18 +119,20 @@ Give the commit, the exact commands, the output of `SELECT VERSION()`, the packa
 
 Use this for a clean database, so that the person's database is not touched. Never open existing data with another CUBRID version.
 
-First check that the name is free. Both commands must print nothing. If they print something, or port 33114 is taken, use another name and port in every command below; that server may belong to someone else.
+Choose a random number for this check and write it instead of `NNNN` in every command below, so that two checks at the same time never share a server. Docker Compose rejects the name if you leave `NNNN` in it. If port 33114 is taken, use another free port everywhere.
+
+Then check that the name is free. Both commands must print nothing; otherwise choose another number.
 
 ```bash
-docker ps -aq --filter label=com.docker.compose.project=django-cubrid-verify
-docker volume ls -q --filter label=com.docker.compose.project=django-cubrid-verify
+docker ps -aq --filter label=com.docker.compose.project=django-cubrid-verify-NNNN
+docker volume ls -q --filter label=com.docker.compose.project=django-cubrid-verify-NNNN
 ```
 
 Start it, and repeat the settings on every command:
 
 ```bash
-make try COMPOSE_PROJECT_NAME=django-cubrid-verify CUBRID_TEST_PORT=33114
-make csql COMPOSE_PROJECT_NAME=django-cubrid-verify CUBRID_TEST_PORT=33114 SQL="SELECT VERSION()"
+make try COMPOSE_PROJECT_NAME=django-cubrid-verify-NNNN CUBRID_TEST_PORT=33114
+make csql COMPOSE_PROJECT_NAME=django-cubrid-verify-NNNN CUBRID_TEST_PORT=33114 SQL="SELECT VERSION()"
 ```
 
 For scripts and tests, set the whole connection, because a value left in the shell can point to another server: `CUBRID_HOST=127.0.0.1 CUBRID_PORT=33114 CUBRID_USER=dba CUBRID_PASSWORD= CUBRID_DATABASE=testdb`.
@@ -138,7 +140,7 @@ For scripts and tests, set the whole connection, because a value left in the she
 When all checks are done, remove the server that you started, and only that one. This deletes its data:
 
 ```bash
-docker compose -p django-cubrid-verify down -v
+docker compose -p django-cubrid-verify-NNNN down -v
 ```
 
 ## Rules
