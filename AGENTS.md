@@ -54,6 +54,22 @@ make live-smoke CUBRID_DATABASE=django_smoke CUBRID_PASSWORD=
 The last command needs an empty, disposable CUBRID database; see CONTRIBUTING.md
 for a throwaway container.
 
+## Try it on a real CUBRID
+
+Before you change generated SQL, schema changes, types or transactions, reproduce the current behavior on a real server. Run the same thing again after the change.
+
+```bash
+docker run -d --name django-cubrid-smoke -e CUBRID_DB=django_smoke -p 127.0.0.1:33000:33000 cubrid/cubrid:11.4
+until docker exec django-cubrid-smoke csql -u dba django_smoke -c "SELECT VERSION()"; do sleep 2; done
+```
+
+The second command waits until CUBRID answers. Use `csql` to run the SQL that Django generates, or a short script to reproduce. CONTRIBUTING.md has the exact image that CI uses.
+
+- Show the person you work with the command, the CUBRID version and both results, and suggest that they run it themselves.
+- If Docker is not available, say that this was not run. Offline tests do not replace it.
+- Changes to documentation only do not need it.
+- Remove only containers that you started. An existing one may hold the person's data.
+
 ## Rules
 
 - Work only on an issue you were asked to work on. Bootstrap issues are
