@@ -72,6 +72,18 @@ Reproduce with a short script that uses this backend, and use `make csql` to loo
 - Changes to documentation only do not need it.
 - When both runs are done, `make docker-down` stops CUBRID and keeps the data. If CUBRID was already running before you started, leave it running. Do not delete the Docker volumes unless the person asks: the data may be theirs.
 
+## Report problems you find along the way
+
+When you find a problem outside your current task, do not fix it in the same pull request, and do not leave it only in the chat. Offer to file an issue for it in the repository whose code or documentation must change.
+
+- Worth an issue: a bug you reproduced, documentation that does not match the real behavior, or something that works differently on a supported CUBRID version.
+- Not worth an issue: style preferences, guesses, and general refactoring ideas.
+- Search open and closed issues and open pull requests first. If it is already open, show the person that link instead. If a fixed problem is back, offer a new issue that links the old one.
+- Give a minimal reproduction, the expected and actual results, and the CUBRID, Python, Django, pycubrid and django-pycubrid versions you used. Say "not verified" for anything you did not run.
+- Leave out passwords, connection details, and private code or data. Never put a vulnerability in a public issue; follow [the organization security policy](https://github.com/cubrid-lab/.github/blob/main/SECURITY.md).
+- Show the draft to the person you work with, and file it only after they agree. If nobody can answer, put the draft in your final report instead.
+- Say in the issue that an AI agent helped to find or write it.
+
 ## Rules
 
 - Work only on an issue you were asked to work on. Bootstrap issues are
