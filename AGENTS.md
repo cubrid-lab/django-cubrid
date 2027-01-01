@@ -59,17 +59,19 @@ for a throwaway container.
 Before you change generated SQL, migrations, types or transactions, reproduce the current behavior on a real server. Run the same thing again after the change.
 
 ```bash
-docker run -d --name django-cubrid-smoke -e CUBRID_DB=django_smoke -p 127.0.0.1:33000:33000 cubrid/cubrid:11.4 &&
-  for _ in $(seq 60); do docker exec django-cubrid-smoke csql -u dba django_smoke -c "SELECT VERSION()" && break; sleep 5; done
+make try                             # start CUBRID in Docker and wait for it
+make csql SQL="SELECT VERSION()"     # run one statement; without SQL it opens the shell
+make docker-down                     # stop it and keep the data
 ```
 
-The loop waits up to five minutes. If no version appears, or Docker reports that the name or port is taken, stop and report it; do not test another server. Reproduce with a short script that uses this backend, and use `csql` to look at the generated SQL and the data. CONTRIBUTING.md has the exact image that CI uses.
+Reproduce with a short script that uses this backend, and use `make csql` to look at the generated SQL and the data.
 
+- If a command fails, for example because port 33000 is taken, stop and report it. Do not test another server instead.
 - Start both runs from the same data: use tables of your own, and recreate them in between.
 - Show the person you work with the command, the CUBRID version and both results, and suggest that they run it themselves.
 - If Docker is not available, say that this was not run. Offline tests do not replace it.
 - Changes to documentation only do not need it.
-- Remove only containers that you started. An existing one may hold the person's data.
+- Do not delete the container or its volumes unless the person asks: they may hold the person's data.
 
 ## Rules
 
