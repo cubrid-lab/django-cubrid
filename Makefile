@@ -1,4 +1,4 @@
-.PHONY: help install test test-unittest lint format-check format typecheck build live-smoke live-test-runner upstream-tests
+.PHONY: help install test test-unittest lint format-check format typecheck build live-smoke live-test-runner upstream-tests try csql docker-down
 
 # Every target runs through uv and the committed uv.lock; nothing uses the system pip.
 UV ?= uv
@@ -55,3 +55,26 @@ live-test-runner: ## Run tests/live_test_runner.py (needs CUBRID_DATABASE, CUBRI
 
 upstream-tests: ## Run Django's own test modules from tests/upstream/modules.txt against CUBRID (see CONTRIBUTING.md)
 	$(UV) run --locked python tests/upstream/run_upstream.py
+
+# Local CUBRID in Docker. CUBRID_TEST_PORT and CUBRID_VERSION choose the port and the image.
+CUBRID_TEST_PORT ?= 33000
+LAB_COMPOSE = CUBRID_TEST_PORT=$(CUBRID_TEST_PORT) docker compose
+CSQL = $(LAB_COMPOSE) exec -T --user cubrid cubrid csql -u dba testdb
+# Pass SQL on as typed: without $(value) and unexport, Make would expand "$(...)" in the
+# statement and could run it as a command on this machine.
+export LAB_SQL = $(value SQL)
+unexport SQL
+
+try: ## Start CUBRID in Docker, wait until it answers and run a first query
+	$(LAB_COMPOSE) up -d --wait
+	@$(CSQL) -c "SELECT VERSION()"
+
+csql: ## Open CUBRID's own SQL shell, or run one statement with SQL="..."
+ifdef SQL
+	@$(CSQL) -c "$$LAB_SQL"
+else
+	@$(LAB_COMPOSE) exec --user cubrid cubrid csql -u dba testdb
+endif
+
+docker-down: ## Stop CUBRID and keep the data
+	$(LAB_COMPOSE) down

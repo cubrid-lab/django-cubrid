@@ -29,6 +29,21 @@ human operator and a verified GitHub assignee. Check for overlapping work and ag
 criteria, exclusions and validation. Stop if scope, ownership, safety or evidence
 becomes uncertain. Agents cannot approve or merge changes.
 
+## Run CUBRID locally
+
+You need Docker with Compose v2 and `make`.
+
+```bash
+make try                             # start CUBRID, wait for it and run a first query
+make csql                            # open CUBRID's SQL shell; ;exit leaves it
+make csql SQL="SELECT VERSION()"     # run one statement
+make docker-down                     # stop it and keep the data
+```
+
+If port 33000 is taken, add `CUBRID_TEST_PORT=33522`, or any free port, to each command.
+Tests and examples that connect to this server need the same port in their own setting.
+The database is `testdb`, the user is `dba` and the password is empty.
+
 ## Development setup
 
 Use [uv](https://docs.astral.sh/uv/) 0.12.17 (the version the other CUBRID Lab
