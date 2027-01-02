@@ -52,7 +52,7 @@ Status values:
 | Relations | `OneToOneField`: forward and reverse access, `select_related`, the unique constraint (a second row raises `IntegrityError`), multi-table inheritance (`parent_link` primary key) | Verified | `check_relations` |
 | Migrations | Adding and removing a `ManyToManyField` (creating and dropping its through table) | Verified | `check_relations` (`smoke_relations` migration `0002`, reversed and reapplied) |
 | Fields | `BigAutoField`, `CharField`, `IntegerField` | Verified | `smoke_app.Item` |
-| Fields | `DateField`, `DateTimeField`, `TimeField` | Verified | `smoke_app.Event` |
+| Fields | `DateField`, `DateTimeField`, `TimeField` | Verified; on save, values are truncated, not rounded: `DateTimeField` keeps milliseconds (microseconds are cut off), `TimeField` drops fractional seconds entirely, so `obj.created` can differ from the value read back by `refresh_from_db()`; for tests that compare values, drop the sub-second part explicitly (for example `replace(microsecond=0)`) | `smoke_app.Event` |
 | Fields | `BooleanField` (filters compare with `= True`/`= False`), `SmallIntegerField`, `BigIntegerField`, `TextField`, `DecimalField`, `FloatField`, `SlugField`, `FilePathField` | Verified, including `NULL` and range limits | `smoke_app.Typed`, `check_field_types` |
 | Fields | `UUIDField` (`CHAR(32)`), `BinaryField` (`BIT VARYING`, bytes or `memoryview`), `DurationField` (`BIGINT` microseconds), `PositiveSmallIntegerField`, `PositiveIntegerField`, `PositiveBigIntegerField`, `GenericIPAddressField` (`VARCHAR(39)`) | Verified | `smoke_app.Typed`, `check_field_types`, `tests/test_fields.py` |
 | Fields | `FileField` (`VARCHAR(max_length)`) | Declared | `tests/test_fields.py` (column type only) |
